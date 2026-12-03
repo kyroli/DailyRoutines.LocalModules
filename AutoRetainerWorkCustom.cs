@@ -7,6 +7,10 @@ using System.Globalization;
 using System.Linq;
 using System.Numerics;
 using System.Text;
+using AddonToolkit.BaseTypes;
+using AddonToolkit.Classes;
+using AddonToolkit.Enums;
+using AddonToolkit.Nodes;
 using DailyRoutines.Common.Extensions;
 using DailyRoutines.Common.Info;
 using DailyRoutines.Common.Module.Abstractions;
@@ -33,10 +37,6 @@ using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using FFXIVClientStructs.FFXIV.Client.UI.Info;
 using FFXIVClientStructs.FFXIV.Component.GUI;
-using KamiToolKit.BaseTypes;
-using KamiToolKit.BaseTypes.ComponentNode;
-using KamiToolKit.Enums;
-using KamiToolKit.Nodes;
 using Lumina.Excel.Sheets;
 using Lumina.Text.ReadOnly;
 using OmenTools;
@@ -50,8 +50,6 @@ using OmenTools.Interop.Game.AddonEvent;
 using OmenTools.Interop.Game.Helpers;
 using OmenTools.Interop.Game.Lumina;
 using OmenTools.Interop.Game.Models;
-using OmenTools.KamiToolKit.Addons;
-using OmenTools.KamiToolKit.Nodes.CircleButton;
 using OmenTools.OmenService;
 using OmenTools.Threading;
 using OmenTools.Threading.TaskHelper;
@@ -270,29 +268,12 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
     private static bool TrySearchItemInInventory(
         uint                    itemID,
         bool                    isHQ,
-        out List<InventoryItem> foundItem)
-    {
-        foundItem = [];
-        var inventoryManager = InventoryManager.Instance();
-        if (inventoryManager == null) return false;
-
-        foreach (var type in Inventories.Player)
-        {
-            var container = inventoryManager->GetInventoryContainer(type);
-            if (container == null) return false;
-
-            for (var i = 0; i < container->Size; i++)
-            {
-                var slot = container->GetInventorySlot(i);
-                if (slot == null || slot->ItemId == 0) continue;
-                if (slot->ItemId == itemID &&
-                    (!isHQ || (isHQ && slot->Flags.HasFlag(InventoryItem.ItemFlags.HighQuality))))
-                    foundItem.Add(*slot);
-            }
-        }
-
-        return foundItem.Count > 0;
-    }
+        out List<InventoryItem> foundItem) =>
+        Inventories.Player.TryGetItems(
+            slot => slot.ItemId == itemID &&
+                    (!isHQ || slot.Flags.HasFlag(InventoryItem.ItemFlags.HighQuality)),
+            out foundItem
+        );
 
     private void ObtainPlayerRetainers()
     {
@@ -343,21 +324,22 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
 
     private class DRAutoRetainerWork(AutoRetainerWorkCustom module) : AttachedAddon("RetainerList")
     {
-        private readonly Dictionary<CollapsingHeaderNode, NavFocusNode> categoryFocusNodes = [];
+        private readonly List<CollapsingHeaderNode> categoryNodes = [];
 
-        private VerticalListNode? treeListNode;
+        private FlexLayoutNode? treeListNode;
 
         protected override void OnSetup(AtkUnitBase* addon, Span<AtkValue> atkValues)
         {
-            categoryFocusNodes.Clear();
+            categoryNodes.Clear();
 
             var width = ContentSize.X;
             treeListNode = new()
             {
+                Orientation = LayoutOrientation.Vertical,
+                CrossAlign  = LayoutAlignment.Stretch,
+                AutoSize    = LayoutAutoSize.Height,
                 Position    = ContentStartPosition,
                 Size        = new(width, 0f),
-                FitContents = true,
-                FitWidth    = true,
                 ItemSpacing = 4f,
                 OnSizeUpdated = () =>
                 {
@@ -371,14 +353,7 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
                 var categoryNode = worker.CreateOverlayCategory(width);
                 if (categoryNode == null) continue;
 
-                var headerFocusNode = new NavFocusNode
-                {
-                    Position   = new(2f, 14f),
-                    OnSelected = () => categoryNode.IsCollapsed = !categoryNode.IsCollapsed
-                };
-                headerFocusNode.AttachNode(categoryNode);
-                categoryFocusNodes.Add(categoryNode, headerFocusNode);
-
+                categoryNodes.Add(categoryNode);
                 treeListNode.AddNode(categoryNode);
 
                 var updateLayout = () =>
@@ -402,14 +377,14 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
 
             treeListNode.AddNode(hintTextNode);
 
-            treeListNode.AttachNode(addon);
+            treeListNode.AttachNode(this);
 
             treeListNode.RecalculateLayout();
 
             ApplyControllerNavigation(addon);
 
-            if (categoryFocusNodes.Count > 0)
-                addon->FocusNode = categoryFocusNodes.Values.First();
+            if (categoryNodes.Count > 0)
+                addon->FocusNode = categoryNodes[0].HeaderNode.FocusNode.ResNode;
         }
 
         protected override void OnUpdate(AtkUnitBase* addon)
@@ -426,9 +401,10 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
 
             List<ComponentNode> navigationNodes = [];
 
-            foreach (var (categoryNode, headerFocusNode) in categoryFocusNodes)
+            foreach (var categoryNode in categoryNodes)
             {
-                navigationNodes.Add(headerFocusNode);
+                var headerNode = categoryNode.HeaderNode;
+                navigationNodes.Add(headerNode);
 
                 foreach (var contentNode in categoryNode.GetNodes<ComponentNode>())
                 {
@@ -438,8 +414,8 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
                         contentNode.NavUp    = 0;
                         contentNode.NavDown  = 0;
 
-                        if (addon->FocusNode == contentNode.ResNode)
-                            addon->FocusNode = headerFocusNode;
+                        if (addon->FocusNode == contentNode.ResNode || addon->FocusNode == contentNode.FocusNode.ResNode)
+                            addon->FocusNode = headerNode.FocusNode.ResNode;
                     }
                     else
                         navigationNodes.Add(contentNode);
@@ -465,7 +441,7 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
     {
         protected AutoRetainerWorkCustom Module = module;
 
-        private TextButtonNode? overlayActionButton;
+        private ButtonNode? overlayActionButton;
 
         public abstract bool IsWorkerBusy();
         public virtual bool DrawConfigCondition() => true;
@@ -485,20 +461,24 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
         protected static CollapsingHeaderNode CreateOverlayCategory(
             string            title,
             float             width,
-            params NodeBase[] nodes) =>
-            new()
+            params NodeBase[] nodes)
+        {
+            var header = new CollapsingHeaderNode
             {
-                IsVisible        = true,
-                Size             = new(width, 28f),
-                String           = title,
-                IsCollapsed      = true,
-                FitWidth         = true,
-                FirstItemSpacing = 4f,
-                ItemSpacing      = 4f,
-                InitialNodes     = nodes
+                IsVisible      = true,
+                Size           = new(width, 28f),
+                String         = title,
+                IsCollapsed    = true,
+                FitWidth       = true,
+                ContentPadding = LayoutEdges.FromTop(4f),
+                ItemSpacing    = 4f,
+                InitialNodes   = nodes
             };
+            header.HeaderNode.LabelNode.FontSize = 14;
+            return header;
+        }
 
-        protected TextButtonNode CreateOverlayActionButton(
+        protected ButtonNode CreateOverlayActionButton(
             Action startAction,
             Action stopAction,
             float  width)
@@ -817,7 +797,7 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
             contextMenuEntry = new(this);
             priceAdjustAddon = new(this)
             {
-                InternalName = "DRAutoRetainerWorkPriceAdjustCustom",
+                InternalName = "DRRetainerPriceAdjustCustom",
                 Title        = GetLoc("AutoRetainerWork-PriceAdjust-Title"),
                 Size         = new(260f, 320f)
             };
@@ -2179,38 +2159,31 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
 
         private class PriceAdjustAddon(PriceAdjustWorker worker) : AttachedAddon("RetainerSellList")
         {
-            protected override bool CanOpenAddon =>
+            protected override bool CanOpen =>
                 ICondition.Instance()[ConditionFlag.OccupiedSummoningBell];
 
-            public TextButtonNode? PriceAdjustButton         { get; private set; }
-            public CheckboxNode?   AutoAdjustPriceCheckbox   { get; private set; }
-            public CheckboxNode?   AutoOnSaleCheckbox        { get; private set; }
-            public CheckboxNode?   NotifyPriceAdjustCheckbox { get; private set; }
+            public ButtonNode?   PriceAdjustButton         { get; private set; }
+            public CheckboxNode? AutoAdjustPriceCheckbox   { get; private set; }
+            public CheckboxNode? AutoOnSaleCheckbox        { get; private set; }
+            public CheckboxNode? NotifyPriceAdjustCheckbox { get; private set; }
 
             protected override void OnSetup(AtkUnitBase* addon, Span<AtkValue> atkValues)
             {
-                var iconRow = new HorizontalListNode
+                var iconRow = new FlexLayoutNode
                 {
-                    Alignment         = HorizontalListAnchor.Right,
-                    Position          = ContentStartPosition + new Vector2(ContentSize.X - 1f, -2f),
-                    FitToContentWidth = true
+                    Orientation = LayoutOrientation.Horizontal,
+                    Justify     = LayoutJustify.End,
+                    ItemSpacing = 2f,
+                    Position    = ContentStartPosition + new Vector2(0f, -2f),
+                    Size        = new(ContentSize.X, 28f)
                 };
                 iconRow.AttachNode(this);
 
-                var settingsButton = new CircleButtonNode
+                var clearPriceCacheButton = new ButtonNode
                 {
-                    Icon        = CircleButtonIcon.Gear,
-                    Size        = new(28),
-                    TextTooltip = GetLoc("Settings"),
-                    OnClick     = () => ChatManager.Instance().SendCommand("/pdr search AutoRetainerWorkCustom")
-                };
-                iconRow.AddNode(settingsButton);
-
-                var clearPriceCacheButton = new CircleButtonNode
-                {
-                    Icon        = CircleButtonIcon.Refresh,
+                    CircleIcon  = CircleButtonIcon.Refresh,
                     TextTooltip = GetLoc("AutoRetainerWork-PriceAdjust-ClearCache"),
-                    Size        = new(28),
+                    Size        = new(28f),
                     OnClick = () =>
                     {
                         PriceCacheManager.ClearCache();
@@ -2219,13 +2192,24 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
                 };
                 iconRow.AddNode(clearPriceCacheButton);
 
-                var rootContainer = new VerticalListNode
+                var settingsButton = new ButtonNode
                 {
-                    ItemSpacing      = 2f,
-                    FirstItemSpacing = 30f,
-                    Position         = ContentStartPosition,
-                    Width            = ContentSize.X,
-                    FitContents      = true
+                    CircleIcon  = CircleButtonIcon.Gear,
+                    Size        = new(28f),
+                    TextTooltip = GetLoc("Settings"),
+                    OnClick     = () => ChatManager.Instance().SendCommand("/pdr search AutoRetainerWorkCustom")
+                };
+                iconRow.AddNode(settingsButton);
+
+                var rootContainer = new FlexLayoutNode
+                {
+                    Orientation = LayoutOrientation.Vertical,
+                    CrossAlign  = LayoutAlignment.Stretch,
+                    AutoSize    = LayoutAutoSize.Height,
+                    ItemSpacing = 2f,
+                    Padding     = LayoutEdges.FromTop(30f),
+                    Position    = ContentStartPosition,
+                    Width       = ContentSize.X
                 };
                 rootContainer.AttachNode(this);
 
@@ -2256,9 +2240,9 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
 
                 rootContainer.AddNode(hintText);
 
-                rootContainer.AddDummy(4f);
+                rootContainer.AddSpacer(4f);
 
-                var returnToInventory = new TextButtonNode
+                var returnToInventory = new ButtonNode
                 {
                     String = GetLoc("AutoRetainerWork-PriceAdjust-ReturnAllToInventory"),
                     Size   = new(rootContainer.Width, 28),
@@ -2277,9 +2261,10 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
                         }
                     }
                 };
+                returnToInventory.LabelNode.FontSize = 14;
                 rootContainer.AddNode(returnToInventory);
 
-                var returnToRetainer = new TextButtonNode
+                var returnToRetainer = new ButtonNode
                 {
                     String = GetLoc("AutoRetainerWork-PriceAdjust-ReturnAllToRetainer"),
                     Size   = new(rootContainer.Width, 28),
@@ -2298,9 +2283,10 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
                         }
                     }
                 };
+                returnToRetainer.LabelNode.FontSize = 14;
                 rootContainer.AddNode(returnToRetainer);
 
-                rootContainer.AddDummy(4f);
+                rootContainer.AddSpacer(4f);
 
                 AutoAdjustPriceCheckbox = new()
                 {
@@ -2342,6 +2328,9 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
                     }
                 };
                 rootContainer.AddNode(NotifyPriceAdjustCheckbox);
+
+                iconRow.RecalculateLayout();
+                rootContainer.RecalculateLayout();
 
                 SetWindowSize(Size.X, ContentStartPosition.Y + rootContainer.Height + 16f);
             }
