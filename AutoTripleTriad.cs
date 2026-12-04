@@ -8,21 +8,24 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Game;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
+using Dalamud.Interface.Utility.Raii;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
-using FFXIVClientStructs.FFXIV.Component.GUI;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using FFXIVClientStructs.FFXIV.Client.UI;
-using DailyRoutines.Common.Info.Models;
+using FFXIVClientStructs.FFXIV.Component.GUI;
 using DailyRoutines.Common.Module.Abstractions;
 using DailyRoutines.Common.Module.Enums;
 using DailyRoutines.Common.Module.Models;
 using DailyRoutines.Extensions;
-using OmenTools;
 using OmenTools.Dalamud;
 using OmenTools.Extensions;
 using OmenTools.Info.Game.Data;
+using OmenTools.Interop.Game.AddonEvent;
+using OmenTools.Interop.Game.Lumina;
+using OmenTools.OmenService;
+using OmenTools.Threading;
 using Lumina.Excel.Sheets;
 using static OmenTools.Global.Globals;
 
@@ -61,22 +64,20 @@ public unsafe class AutoTripleTriad : ModuleBase
     public override string ModuleName => nameof(AutoTripleTriad);
 
     private Config config = null!;
+    private readonly Throttler<string> throttler = new();
     private int matchCount = 0;
     private bool isInMatch = false;
     private bool isResultShown = false;
     private bool isReflectionInitialized = false;
     private static bool isCN = false;
-    private long lastSelectStringTime = 0;
-    private long lastRequestTime = 0;
-    private long lastSelDeckTime = 0;
     private long resultShowTime = 0;
-    private long lastResultActionTime = 0;
     private long moveAvailableTime = 0;
     private bool isCardToItemMapInitialized = false;
 
     private FieldInfo? solverGameStaticField;
     private FieldInfo? solverPreGameDecksStaticField;
     private FieldInfo? solverGameCurrentNPCField;
+    private FieldInfo? solverGameLastGameNPCField;
     private PropertyInfo? solverGameHasErrorsProp;
     private FieldInfo? solverGameStatusField;
     private FieldInfo? solverGameHasMoveField;
@@ -98,7 +99,6 @@ public unsafe class AutoTripleTriad : ModuleBase
     private bool wasAnyTriadUIOpen = false;
     private long lastPrepCloseTime = 0;
     private long lastAnyTriadUIOpenTime = 0;
-    private long lastNPCCheckTime = 0;
     private int cachedNPCID = -1;
     private bool isExitingFromCompletion = false;
     private List<(string Name, ushort CardID)> npcDropsCache = [];
@@ -139,29 +139,31 @@ public unsafe class AutoTripleTriad : ModuleBase
         
         if (config.PlayXTimes)
         {
-            ImGui.Indent();
-            ImGui.SetNextItemWidth(100f * GlobalUIScale);
-            ImGui.InputInt(GetLoc("TargetX"), ref config.TimesToPlay);
-            if (ImGui.IsItemDeactivatedAfterEdit())
+            using (ImRaii.PushIndent())
             {
-                if (config.TimesToPlay < 1) config.TimesToPlay = 1;
-                config.Save(this);
+                ImGui.SetNextItemWidth(100f * GlobalUIScale);
+                ImGui.InputInt(GetLoc("TargetX"), ref config.TimesToPlay);
+                if (ImGui.IsItemDeactivatedAfterEdit())
+                {
+                    if (config.TimesToPlay < 1) config.TimesToPlay = 1;
+                    config.Save(this);
+                }
             }
-            ImGui.Unindent();
         }
 
         if (ImGui.Checkbox(GetLoc("RecDeck"), ref config.UseRecommendedDeck)) config.Save(this);
         if (!config.UseRecommendedDeck)
         {
-            ImGui.Indent();
-            ImGui.SetNextItemWidth(100f * GlobalUIScale);
-            ImGui.InputInt(GetLoc("ManualDeck"), ref config.SelectedDeck);
-            if (ImGui.IsItemDeactivatedAfterEdit())
+            using (ImRaii.PushIndent())
             {
-                config.SelectedDeck = Math.Clamp(config.SelectedDeck, 1, 10);
-                config.Save(this);
+                ImGui.SetNextItemWidth(100f * GlobalUIScale);
+                ImGui.InputInt(GetLoc("ManualDeck"), ref config.SelectedDeck);
+                if (ImGui.IsItemDeactivatedAfterEdit())
+                {
+                    config.SelectedDeck = Math.Clamp(config.SelectedDeck, 1, 10);
+                    config.Save(this);
+                }
             }
-            ImGui.Unindent();
         }
 
         if (wasAnyTriadUIOpen && npcDropsCache.Count > 0)
@@ -170,14 +172,15 @@ public unsafe class AutoTripleTriad : ModuleBase
             ImGui.Separator();
             ImGui.Spacing();
             ImGui.Text(GetLoc("CardList"));
-            ImGui.Indent();
-            foreach (var drop in npcDropsCache)
+            using (ImRaii.PushIndent())
             {
-                bool isOwned = IsCardOwned(drop.CardID);
-                string symbol = isOwned ? "[√]" : "[  ]";
-                ImGui.Text($"{symbol} {drop.Name}");
+                foreach (var drop in npcDropsCache)
+                {
+                    bool isOwned = IsCardOwned(drop.CardID);
+                    string symbol = isOwned ? "[√]" : "[  ]";
+                    ImGui.Text($"{symbol} {drop.Name}");
+                }
             }
-            ImGui.Unindent();
         }
     }
 
@@ -219,7 +222,7 @@ public unsafe class AutoTripleTriad : ModuleBase
         wasPrepOpen = false;
         wasAnyTriadUIOpen = false;
         cachedNPCID = -1;
-        lastNPCCheckTime = 0;
+        throttler.Clear();
         isExitingFromCompletion = false;
         moveAvailableTime = 0;
         cardToItemMap.Clear();
@@ -232,6 +235,7 @@ public unsafe class AutoTripleTriad : ModuleBase
         }
 
         solverGameCurrentNPCField = null;
+        solverGameLastGameNPCField = null;
         solverGameHasErrorsProp = null;
         solverGameStatusField = null;
         solverGameHasMoveField = null;
@@ -283,6 +287,7 @@ public unsafe class AutoTripleTriad : ModuleBase
             const BindingFlags staticFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.IgnoreCase;
 
             solverGameCurrentNPCField = solverGameType.GetField("currentNpc", instanceFlags);
+            solverGameLastGameNPCField = solverGameType.GetField("lastGameNpc", instanceFlags);
             solverGameHasErrorsProp = solverGameType.GetProperty("HasErrors", instanceFlags);
             solverGameStatusField = solverGameType.GetField("status", instanceFlags);
             solverGameHasMoveField = solverGameType.GetField("hasMove", instanceFlags);
@@ -345,11 +350,8 @@ public unsafe class AutoTripleTriad : ModuleBase
                 wasAnyTriadUIOpen = true;
             }
             
-            if (isPrepOpen && Environment.TickCount64 - lastNPCCheckTime > 500)
-            {
-                lastNPCCheckTime = Environment.TickCount64;
+            if (isPrepOpen && throttler.Throttle("NPCCheck", 500))
                 UpdateNPCDropsCacheIfChanged();
-            }
         }
         else
         {
@@ -359,6 +361,7 @@ public unsafe class AutoTripleTriad : ModuleBase
                 cachedNPCID = -1;
                 ToggleOverlayConfig(false);
                 wasAnyTriadUIOpen = false;
+                isTriadUIActive = false;
                 
                 if (config.EnableTripleTriad)
                 {
@@ -387,20 +390,16 @@ public unsafe class AutoTripleTriad : ModuleBase
 
         if (isExitingFromCompletion)
         {
-            if (isPrepOpen)
+            if (isPrepOpen && throttler.Throttle("ExitPrep", 500))
             {
-                if (Environment.TickCount64 - lastRequestTime > 500)
-                {
-                    lastRequestTime = Environment.TickCount64;
-                    prepAddon->Callback(-1);
-                    isExitingFromCompletion = false;
-                }
+                prepAddon->Callback(-1);
+                isExitingFromCompletion = false;
             }
         }
 
         if (!config.EnableTripleTriad) return;
 
-        if (IClientState.Instance().IsPvP) return;
+        if (GameState.IsInPVPArea) return;
 
         UpdateGameState();
         
@@ -426,31 +425,30 @@ public unsafe class AutoTripleTriad : ModuleBase
         isTriadUIActive = type switch
         {
             AddonEvent.PostSetup => true,
-            AddonEvent.PreFinalize => CheckAnyTriadUIOpen(),
+            AddonEvent.PreFinalize => CheckAnyTriadUIOpen(args.Addon.Address),
             _ => isTriadUIActive
         };
     }
 
-    private bool CheckAnyTriadUIOpen()
+    private bool CheckAnyTriadUIOpen(nint excludingAddress = 0)
     {
         var prepAddon    = Addons.TripleTriadRequest;
         var selDeckAddon = Addons.TripleTriadSelDeck;
         var gameAddon    = Addons.TripleTriad;
         var resultAddon  = Addons.TripleTriadResult;
 
-        return (prepAddon != null && prepAddon->IsVisible) ||
-               (selDeckAddon != null && selDeckAddon->IsVisible) ||
-               (gameAddon != null && gameAddon->IsVisible) ||
-               (resultAddon != null && resultAddon->IsVisible);
+        return (prepAddon    != null && (nint)prepAddon    != excludingAddress && prepAddon->IsVisible)    ||
+               (selDeckAddon != null && (nint)selDeckAddon != excludingAddress && selDeckAddon->IsVisible) ||
+               (gameAddon    != null && (nint)gameAddon    != excludingAddress && gameAddon->IsVisible)    ||
+               (resultAddon  != null && (nint)resultAddon  != excludingAddress && resultAddon->IsVisible);
     }
 
-    private unsafe void ProcessSelectString()
+    private void ProcessSelectString()
     {
         var addon = Addons.SelectString;
-        if (addon != null && addon->IsVisible && addon->UldManager.NodeListCount > 0)
+        if (addon->IsAddonAndNodesReady())
         {
-            if (Environment.TickCount64 - lastSelectStringTime < 1000) return;
-            lastSelectStringTime = Environment.TickCount64;
+            if (!throttler.Throttle("SelectString", 1000)) return;
             
             if (config.PlayXTimes && matchCount >= config.TimesToPlay)
             {
@@ -461,20 +459,18 @@ public unsafe class AutoTripleTriad : ModuleBase
                 var selectString = (AddonSelectString*)addon;
                 var exitIndex    = selectString->PopupMenu.PopupMenu.EntryCount - 1;
                 if (exitIndex >= 0)
-                {
-                    addon->Callback(exitIndex);
-                }
+                    AddonSelectStringEvent.Select(exitIndex);
                 return;
             }
             
-            addon->Callback(0);
+            AddonSelectStringEvent.Select(0);
         }
     }
 
-    private unsafe void ProcessTripleTriadResult()
+    private void ProcessTripleTriadResult()
     {
         var addonResult = Addons.TripleTriadResult;
-        if (addonResult != null && addonResult->IsVisible)
+        if (addonResult->IsAddonAndNodesReady())
         {
             if (!isResultShown)
             {
@@ -486,8 +482,7 @@ public unsafe class AutoTripleTriad : ModuleBase
             // 等待结算动画播放完毕 (1800ms)
             if (Environment.TickCount64 - resultShowTime < 1800) return; 
             
-            if (Environment.TickCount64 - lastResultActionTime < 1000) return;
-            lastResultActionTime = Environment.TickCount64;
+            if (!throttler.Throttle("ResultAction", 1000)) return;
 
             bool shouldStop = false;
 
@@ -498,13 +493,13 @@ public unsafe class AutoTripleTriad : ModuleBase
                     var externalSolverGame = solverGameStaticField?.GetValue(null);
                     if (externalSolverGame != null)
                     {
-                        object? currentNPC = solverGameCurrentNPCField!.GetValue(externalSolverGame);
-                        if (currentNPC != null)
+                        var targetNPC = solverGameCurrentNPCField!.GetValue(externalSolverGame) ??
+                                        solverGameLastGameNPCField?.GetValue(externalSolverGame);
+                        var NPCID = targetNPC != null
+                            ? triadNPCIDField!.GetValue(targetNPC) as int? ?? -1
+                            : cachedNPCID;
+                        if (NPCID >= 0)
                         {
-                            var idVal = triadNPCIDField!.GetValue(currentNPC);
-                            if (idVal == null) return;
-                            int NPCID = (int)idVal;
-                            
                             object npcDBInstance = gameNPCDBGetMethod!.Invoke(null, null)!;
                             if (npcDBInstance == null) return;
                             object mapNPCs = gameNPCDBMapNPCsField!.GetValue(npcDBInstance)!;
@@ -557,22 +552,12 @@ public unsafe class AutoTripleTriad : ModuleBase
                 config.EnableTripleTriad = false;
                 isExitingFromCompletion = true;
                 config.Save(this);
-                var values = stackalloc AtkValue[2];
-                values[0].Type = AtkValueType.Int;
-                values[0].Int = 0;
-                values[1].Type = AtkValueType.UInt;
-                values[1].UInt = 0;
-                addonResult->FireCallback(2, values, true);
+                addonResult->Callback(0, 0U);
                 addonResult->Close(true);
             }
             else
             {
-                var values = stackalloc AtkValue[2];
-                values[0].Type = AtkValueType.Int;
-                values[0].Int = 0;
-                values[1].Type = AtkValueType.UInt;
-                values[1].UInt = 1;
-                addonResult->FireCallback(2, values, true);
+                addonResult->Callback(0, 1U);
             }
         }
         else
@@ -618,20 +603,13 @@ public unsafe class AutoTripleTriad : ModuleBase
                         var rewardCards = (System.Collections.IEnumerable)gameNPCInfoRewardCardsField!.GetValue(npcInfo)!;
                         if (rewardCards == null) return;
                         
-                        var sheet = IDataManager.Instance().GetExcelSheet<TripleTriadCard>();
-                        
                         foreach (int cardID in rewardCards)
                         {
                             string cardName = $"Card #{cardID}";
-                            try
+                            if (LuminaGetter.TryGetRow<TripleTriadCard>((uint)cardID, out var row))
                             {
-                                var row = sheet?.GetRow((uint)cardID);
-                                var tempName = row?.Name.ToString();
+                                var tempName = row.Name.ToString();
                                 if (!string.IsNullOrEmpty(tempName)) cardName = tempName;
-                            }
-                            catch
-                            {
-                                // 忽略 Lumina 解析异常，防止空指针阻断流程
                             }
                             
                             npcDropsCache.Add((cardName, (ushort)cardID));
@@ -647,20 +625,13 @@ public unsafe class AutoTripleTriad : ModuleBase
         }
     }
 
-    private unsafe void UpdateGameState()
+    private void UpdateGameState()
     {
         var addonGame = Addons.TripleTriad;
-        if (addonGame != null && addonGame->IsVisible)
-        {
-            isInMatch = true;
-        }
-        else
-        {
-            isInMatch = false;
-        }
+        isInMatch = addonGame != null && addonGame->IsVisible;
     }
 
-    private unsafe void ProcessAutoPlay()
+    private void ProcessAutoPlay()
     {
         var externalSolverGame = solverGameStaticField?.GetValue(null);
         if (externalSolverGame == null) return;
@@ -670,9 +641,8 @@ public unsafe class AutoTripleTriad : ModuleBase
             var hasErrors = (bool)solverGameHasErrorsProp!.GetValue(externalSolverGame)!;
             if (hasErrors)
             {
-                if (Environment.TickCount64 - lastRequestTime > 5000)
+                if (throttler.Throttle("ErrorLog", 5000))
                 {
-                    lastRequestTime = Environment.TickCount64;
                     var status = solverGameStatusField?.GetValue(externalSolverGame);
                     IChatGui.Instance().Print($"{GetLoc("ErrBlock")}{status}");
                 }
@@ -706,13 +676,7 @@ public unsafe class AutoTripleTriad : ModuleBase
             var move = (int)solverGameMoveCardIdxField!.GetValue(externalSolverGame)!;
             var pos  = (int)solverGameMoveBoardIdxField!.GetValue(externalSolverGame)!;
 
-            var values = stackalloc AtkValue[2];
-            values[0].Type = AtkValueType.Int;
-            values[0].Int  = 14;
-            values[1].Type = AtkValueType.UInt;
-            values[1].UInt = (uint)pos + ((uint)move << 16);
-
-            addon->AtkUnitBase.FireCallback(2, values, true);
+            addon->AtkUnitBase.Callback(14, (uint)pos + ((uint)move << 16));
             addon->AtkUnitBase.Update(0);
             addon->TurnState  = TurnState.Waiting;
             moveAvailableTime = 0;
@@ -722,28 +686,27 @@ public unsafe class AutoTripleTriad : ModuleBase
             IChatGui.Instance().PrintError($"{GetLoc("ErrInvoke")}{ex.Message}");
             DLog.Error("AutoTripleTriad: 自动出牌反射调用失败", ex);
             config.EnableTripleTriad = false;
+            config.Save(this);
         }
     }
 
-    private unsafe void ProcessRequest()
+    private void ProcessRequest()
     {
         var addon = Addons.TripleTriadRequest;
-        if (addon != null && addon->IsVisible)
+        if (addon->IsAddonAndNodesReady())
         {
-            if (Environment.TickCount64 - lastRequestTime < 1000) return;
-            lastRequestTime = Environment.TickCount64;
+            if (!throttler.Throttle("RequestChallenge", 1000)) return;
             
             addon->Callback(0);
         }
     }
 
-    private unsafe void ProcessSelDeck()
+    private void ProcessSelDeck()
     {
         var addon = Addons.TripleTriadSelDeck;
-        if (addon != null && addon->IsVisible)
+        if (addon->IsAddonAndNodesReady())
         {
-            if (Environment.TickCount64 - lastSelDeckTime < 1000) return;
-            lastSelDeckTime = Environment.TickCount64;
+            if (!throttler.Throttle("SelDeck", 1000)) return;
 
             int targetDeck = config.SelectedDeck - 1;
             
@@ -798,13 +761,14 @@ public unsafe class AutoTripleTriad : ModuleBase
         };
     }
 
-    private unsafe bool IsCardOwned(ushort cardID)
+    private bool IsCardOwned(ushort cardID)
     {
         if (cardID == 0) return false;
 
         try
         {
-            if (UIState.Instance()->IsTripleTriadCardUnlocked(cardID))
+            var uiState = UIState.Instance();
+            if (uiState != null && uiState->IsTripleTriadCardUnlocked(cardID))
             {
                 return true;
             }
@@ -817,8 +781,10 @@ public unsafe class AutoTripleTriad : ModuleBase
         try
         {
             EnsureCardToItemMapInitialized();
-            if (cardToItemMap.TryGetValue(cardID, out var itemID) &&
-                InventoryManager.Instance()->GetInventoryItemCount(itemID) > 0)
+            var inventoryManager = InventoryManager.Instance();
+            if (inventoryManager != null &&
+                cardToItemMap.TryGetValue(cardID, out var itemID) &&
+                inventoryManager->GetInventoryItemCount(itemID) > 0)
             {
                 return true;
             }
@@ -839,7 +805,7 @@ public unsafe class AutoTripleTriad : ModuleBase
 
         try
         {
-            var itemSheet = IDataManager.Instance().GetExcelSheet<Item>();
+            var itemSheet = LuminaGetter.Get<Item>();
             if (itemSheet == null) return;
 
             foreach (var itemRow in itemSheet)

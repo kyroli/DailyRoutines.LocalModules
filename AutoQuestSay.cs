@@ -65,6 +65,8 @@ public unsafe class AutoQuestSay : ModuleBase
         TaskHelper?.Abort();
         TaskHelper?.Dispose();
         TaskHelper          = null;
+        chat                = null;
+        target              = null;
         lastTargetID        = 0;
         lastSayTime         = 0;
         lastUnstableEndTime = 0;
@@ -110,10 +112,9 @@ public unsafe class AutoQuestSay : ModuleBase
             if (condition.Any(BlockedConditions))
                 return;
 
-            var localPlayer = LocalPlayerState.Object;
             var maxDist     = 7.5f + targetObj.HitboxRadius;
             var maxDistSq   = maxDist * maxDist;
-            if (localPlayer == null || Vector3.DistanceSquared(localPlayer.Position, targetObj.Position) > maxDistSq)
+            if (LocalPlayerState.DistanceTo3DSquared(targetObj.Position) > maxDistSq)
                 return;
 
             // 拦截原生交互，防止弹出对话树打断暗号判定
@@ -187,8 +188,7 @@ public unsafe class AutoQuestSay : ModuleBase
             if (now - Math.Max(groundedAt, lastUnstableEndTime) < GroundedSettleMS)
                 return false;
 
-            var localPlayer = LocalPlayerState.Object;
-            if (localPlayer == null || Vector3.DistanceSquared(localPlayer.Position, targetPos) > maxDistSq)
+            if (LocalPlayerState.DistanceTo3DSquared(targetPos) > maxDistSq)
             {
                 ResetDebounce();
                 return true;
@@ -331,12 +331,14 @@ public unsafe class AutoQuestSay : ModuleBase
         ConditionFlag.OccupiedInCutSceneEvent,
         ConditionFlag.OccupiedInEvent,
         ConditionFlag.WatchingCutscene,
+        ConditionFlag.WatchingCutscene78,
         ConditionFlag.InFlight,
         ConditionFlag.RidingPillion,
         ConditionFlag.InCombat,
         ConditionFlag.Casting,
         ConditionFlag.Casting87,
         ConditionFlag.BetweenAreas,
+        ConditionFlag.BetweenAreas51,
         ConditionFlag.Crafting,
         ConditionFlag.Gathering,
         ConditionFlag.Fishing

@@ -11,13 +11,10 @@ using Dalamud.Game;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Plugin.Services;
-using OmenTools;
 using OmenTools.Interop.Game.AddonEvent;
-using OmenTools.Dalamud;
 using OmenTools.Extensions;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility.Raii;
-using FFXIVClientStructs.FFXIV.Component.GUI;
 using static OmenTools.Info.Game.Data.Addons;
 using static OmenTools.Global.Globals;
 
@@ -72,8 +69,12 @@ public class AutoJumboCactpotCustom : ModuleBase
             OnAddon(AddonEvent.PostSetup, null!);
     }
     
-    protected override void Uninit() =>
+    protected override void Uninit()
+    {
         IAddonLifecycle.Instance().UnregisterListener(OnAddon);
+        sessionRandomNumber = -1;
+        lastExecuteTime     = 0;
+    }
 
     protected override void ConfigUI()
     {
@@ -143,6 +144,8 @@ public class AutoJumboCactpotCustom : ModuleBase
 
         TaskHelper?.Enqueue(() =>
         {
+            if (!ICondition.Instance().IsOccupiedInEvent) return true;
+
             AddonSelectYesnoEvent.ClickYes();
             return false;
         });

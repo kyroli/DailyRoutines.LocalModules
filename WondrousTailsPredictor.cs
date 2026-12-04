@@ -9,14 +9,13 @@ using DailyRoutines.Common.Module.Models;
 using Dalamud.Game;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
-using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Plugin.Services;
 
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 
-using OmenTools.Dalamud;
+using Lumina.Text;
 using OmenTools.Extensions;
 using OmenTools.Info.Game.Data;
 using OmenTools.Interop.Game.Lumina;
@@ -73,6 +72,7 @@ public unsafe class WondrousTailsPredictor : ModuleBase
     {
         IAddonLifecycle.Instance().UnregisterListener(OnAddonEvent);
         RestoreAddon();
+        prevMask = 0xFFFF;
     }
 
     private void OnAddonEvent(AddonEvent type, AddonArgs args)
@@ -114,13 +114,15 @@ public unsafe class WondrousTailsPredictor : ModuleBase
         prevMask = currentMask;
 
         var prob = CalculateExactProbabilities(currentMask, stickers);
-        lineOneNode->SetText(BuildLineText(baseTitles[0], prob.Line1, 0.70));
-        lineTwoNode->SetText(BuildLineText(baseTitles[1], prob.Line2, 0.20));
-        lineThreeNode->SetText(BuildLineText(baseTitles[2], prob.Line3, 0.05));
+        SetLineText(lineOneNode,   baseTitles[0], prob.Line1, 0.70);
+        SetLineText(lineTwoNode,   baseTitles[1], prob.Line2, 0.20);
+        SetLineText(lineThreeNode, baseTitles[2], prob.Line3, 0.05);
     }
 
     private void RestoreAddon()
     {
+        if (baseTitles.Length < 3) return;
+
         var addon = (AddonWeeklyBingo*)Addons.WeeklyBingo;
         if (addon == null || addon->RootNode == null) return;
 
@@ -134,7 +136,7 @@ public unsafe class WondrousTailsPredictor : ModuleBase
         if (node3 != null) node3->SetText(baseTitles[2]);
     }
 
-    private static byte[] BuildLineText(string title, double val, double highThreshold)
+    private static void SetLineText(AtkTextNode* node, string title, double val, double highThreshold)
     {
         var text = $"{val:P2}";
         ushort color = val switch
@@ -145,11 +147,13 @@ public unsafe class WondrousTailsPredictor : ModuleBase
             _ => 0
         };
 
-        var sb = new SeStringBuilder().AddText(title).AddText(" (");
-        if (color != 0) sb.AddUiForeground(text, color);
-        else sb.AddText(text);
+        using var _ = SeStringBuilder.Rent(out var sb);
+        sb.Append(title).Append(" (");
+        if (color != 0) sb.PushColorType(color).Append(text).PopColorType();
+        else sb.Append(text);
+        sb.Append(")");
 
-        return sb.AddText(")").Build().Encode();
+        node->SetText(sb.GetViewAsSpan());
     }
 
     private ref struct SearchContext
@@ -160,7 +164,7 @@ public unsafe class WondrousTailsPredictor : ModuleBase
 
     private static (double Line1, double Line2, double Line3) CalculateExactProbabilities(ushort state, int placed)
     {
-        if (placed == 9)
+        if (placed >= 9)
         {
             var lines = LineTable[state];
             return (lines >= 1 ? 1 : 0, lines >= 2 ? 1 : 0, lines >= 3 ? 1 : 0);

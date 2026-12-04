@@ -2,7 +2,7 @@
 
 using System;
 using System.Numerics;
-using System.Runtime.InteropServices;
+using AddonToolkit.Classes;
 using AddonToolkit.Enums;
 using AddonToolkit.Nodes;
 using AddonToolkit.Styles;
@@ -14,7 +14,6 @@ using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Plugin.Services;
-using FFXIVClientStructs.FFXIV.Client.System.Memory;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using Lumina.Text.ReadOnly;
@@ -75,13 +74,11 @@ public unsafe class WorldTravelGroup : ModuleBase
         new(1201, 3, 4)
     ];
 
-    private static WorldTravelGroup? activeInstance;
-
     private readonly WorldSlot[] slots            = new WorldSlot[WorldCount];
     private readonly string[]    cachedDCNames    = new string[DataCenterCount];
     private readonly string[]    cachedWorldNames = new string[WorldCount];
 
-    private AtkEventListener* sharedEventListener;
+    private CustomEventListener? sharedEventListener;
     private ResNode?          rootContainer;
     private NineGridNode?     hoverHighlight;
     private SeparatorNode?    noticeDivider;
@@ -107,15 +104,7 @@ public unsafe class WorldTravelGroup : ModuleBase
         currentWorldTooltip = ISeStringEvaluator.Instance().EvaluateFromLogMessage(9407);
         unavailableTooltip  = LuminaWrapper.GetAddonText(12515);
 
-        var uiSpace = IMemorySpace.GetUISpace();
-        sharedEventListener                     = uiSpace->MallocZeroed<AtkEventListener>();
-        sharedEventListener->VirtualTable       = uiSpace->AllocateZeroedArray<AtkEventListener.AtkEventListenerVirtualTable>(3);
-        sharedEventListener->VirtualTable->Dtor = (delegate* unmanaged<AtkEventListener*, byte, AtkEventListener*>)(delegate* unmanaged<void>)&NullSub;
-        sharedEventListener->VirtualTable->ReceiveGlobalEvent =
-            (delegate* unmanaged<AtkEventListener*, AtkEventType, int, AtkEvent*, AtkEventData*, void>)(delegate* unmanaged<void>)&NullSub;
-        sharedEventListener->VirtualTable->ReceiveEvent = &OnNativeEvent;
-
-        activeInstance = this;
+        sharedEventListener = new CustomEventListener(OnNativeEvent);
 
         var lifecycle = IAddonLifecycle.Instance();
         lifecycle.RegisterListener(AddonEvent.PostSetup,           AddonName, OnAddonEvent);
@@ -137,15 +126,8 @@ public unsafe class WorldTravelGroup : ModuleBase
         else
             DisposeCustomNodes();
 
-        if (ReferenceEquals(activeInstance, this))
-            activeInstance = null;
-
-        if (sharedEventListener != null)
-        {
-            IMemorySpace.Free(sharedEventListener->VirtualTable);
-            IMemorySpace.Free(sharedEventListener);
-            sharedEventListener = null;
-        }
+        sharedEventListener?.Dispose();
+        sharedEventListener = null;
     }
 
     private void OnAddonEvent
@@ -229,7 +211,7 @@ public unsafe class WorldTravelGroup : ModuleBase
 
         ref var uld        = ref noticeNode->Component->UldManager;
         var     clipHeight = (ushort)(height - 20);
-        var     scrollNode = (AtkComponentNode*)uld.SearchNodeById(9);
+        var     scrollNode = uld.SearchNodeByID<AtkComponentNode>(9);
         var     scrollBar  = scrollNode != null ?
                                  (AtkComponentScrollBar*)scrollNode->Component :
                                  null;
@@ -275,10 +257,8 @@ public unsafe class WorldTravelGroup : ModuleBase
 
         if (nativeHeader != null && nativeHeader->Type == NodeType.Text)
         {
-            var tc = nativeHeader->TextColor;
-            var ec = nativeHeader->EdgeColor;
-            headerTextColor    = new(tc.R / 255f, tc.G / 255f, tc.B / 255f, tc.A / 255f);
-            headerOutlineColor = new(ec.R / 255f, ec.G / 255f, ec.B / 255f, ec.A / 255f);
+            headerTextColor    = nativeHeader->TextColor.ToVector4();
+            headerOutlineColor = nativeHeader->EdgeColor.ToVector4();
         }
 
         rootContainer = new ResNode
@@ -343,9 +323,12 @@ public unsafe class WorldTravelGroup : ModuleBase
 
             var resNode = textNode.ResNode;
             resNode->NodeFlags |= NodeFlags.Enabled | NodeFlags.HasCollision | NodeFlags.RespondToMouse | NodeFlags.EmitsEvents;
-            resNode->AtkEventManager.RegisterEvent(AtkEventType.MouseOver,  (uint)i, resNode, &resNode->AtkEventTarget, sharedEventListener, false);
-            resNode->AtkEventManager.RegisterEvent(AtkEventType.MouseOut,   (uint)i, resNode, &resNode->AtkEventTarget, sharedEventListener, false);
-            resNode->AtkEventManager.RegisterEvent(AtkEventType.MouseClick, (uint)i, resNode, &resNode->AtkEventTarget, sharedEventListener, false);
+            if (sharedEventListener != null)
+            {
+                resNode->AtkEventManager.RegisterEvent(AtkEventType.MouseOver,  (uint)i, resNode, &resNode->AtkEventTarget, sharedEventListener, false);
+                resNode->AtkEventManager.RegisterEvent(AtkEventType.MouseOut,   (uint)i, resNode, &resNode->AtkEventTarget, sharedEventListener, false);
+                resNode->AtkEventManager.RegisterEvent(AtkEventType.MouseClick, (uint)i, resNode, &resNode->AtkEventTarget, sharedEventListener, false);
+            }
 
             slots[i] = new WorldSlot
             {
@@ -381,7 +364,7 @@ public unsafe class WorldTravelGroup : ModuleBase
         for (var i = 0; i < WorldCount; i++)
         {
             var resNode = slots[i].TextNode?.ResNode;
-            if (resNode != null)
+            if (resNode != null && sharedEventListener != null)
                 resNode->AtkEventManager.UnregisterEvent(AtkEventType.UnregisterAll, 0, sharedEventListener, false);
 
             slots[i] = default;
@@ -416,8 +399,10 @@ public unsafe class WorldTravelGroup : ModuleBase
                 {
                     if (homeLabelWorldID != currentHomeWorld || homeWorldLabel.IsEmpty)
                     {
-                        var sb = new Lumina.Text.SeStringBuilder();
-                        homeWorldLabel   = sb.Append(cachedWorldNames[i]).Append(" ").AppendIcon((uint)BitmapFontIcon.CrossWorld).ToReadOnlySeString();
+                        homeWorldLabel = Lumina.Text.SeStringBuilder.Build(
+                            cachedWorldNames[i],
+                            static (sb, name) => sb.Append(name).Append(" ").AppendIcon(BitmapFontIcon.CrossWorld)
+                        );
                         homeLabelWorldID = currentHomeWorld;
                     }
 
@@ -550,13 +535,7 @@ public unsafe class WorldTravelGroup : ModuleBase
             addon->CallbackNoUpdate(2, 0);
     }
 
-    [UnmanagedCallersOnly]
-    private static void NullSub()
-    {
-    }
-
-    [UnmanagedCallersOnly]
-    private static void OnNativeEvent
+    private void OnNativeEvent
     (
         AtkEventListener* thisPtr,
         AtkEventType      eventType,
@@ -565,17 +544,10 @@ public unsafe class WorldTravelGroup : ModuleBase
         AtkEventData*     data
     )
     {
-        try
-        {
-            var instance = activeInstance;
-            if (instance == null || (uint)eventParam >= WorldCount)
-                return;
+        if ((uint)eventParam >= WorldCount)
+            return;
 
-            instance.HandleSlotEvent(eventType, eventParam, data != null ? data->MouseData.ButtonId : (byte)0);
-        }
-        catch
-        {
-        }
+        HandleSlotEvent(eventType, eventParam, data != null ? data->MouseData.ButtonId : (byte)0);
     }
 
     private readonly record struct WorldMeta(ushort WorldID, byte Col, byte Row);

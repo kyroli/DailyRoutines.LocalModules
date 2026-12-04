@@ -19,6 +19,8 @@ using OmenTools;
 using OmenTools.Dalamud;
 using OmenTools.Dalamud.Helpers;
 using OmenTools.Extensions;
+using OmenTools.Interop.Game.Helpers;
+using OmenTools.Interop.Game.Models;
 using OmenTools.OmenService;
 using OmenTools.Threading;
 using IGameObject = OmenTools.Dalamud.Services.Game.Object.Abstractions.ObjectKinds.IGameObject;
@@ -58,9 +60,6 @@ public unsafe class GoldSaucerGATEsHelper : ModuleBase
     private static bool IsTelegraphVisible(long firstSeen) =>
         Environment.TickCount64 - firstSeen is >= 5000 and < 12000;
 
-    private static bool IsTelegraphExpired(long firstSeen) =>
-        Environment.TickCount64 - firstSeen >= 12000;
-
     private static bool TryGetSliceHelperType(IGameObject gameObject, out uint helperType)
     {
         helperType = 0;
@@ -99,7 +98,7 @@ public unsafe class GoldSaucerGATEsHelper : ModuleBase
         }
         
         IClientState.Instance().TerritoryChanged += OnTerritoryChanged;
-        OnTerritoryChanged(IClientState.Instance().TerritoryType);
+        OnTerritoryChanged(GameState.TerritoryType);
 
         IAddonLifecycle.Instance().RegisterListener(AddonEvent.PostSetup, "RideShooting", OnAddonSetup);
         IAddonLifecycle.Instance().RegisterListener(AddonEvent.PreFinalize, "RideShooting", OnAddonFinalize);
@@ -204,7 +203,7 @@ public unsafe class GoldSaucerGATEsHelper : ModuleBase
         var onSpot  = distSq < 0.25f * 0.25f;
         var colour  = onSpot ? ColourWindGreen : ColourWindRed;
 
-        if (!IGameGui.Instance().WorldToScreen(SafeSpot, out var screenPos)) return;
+        if (!GameViewHelper.WorldToScreen(SafeSpot, out var screenPos)) return;
         var drawList = ImGui.GetBackgroundDrawList();
         drawList.AddCircleFilled(screenPos, DotRadius, colour);
     }
@@ -214,7 +213,7 @@ public unsafe class GoldSaucerGATEsHelper : ModuleBase
         if (objectSpawnTimes.Count == 0) return;
 
         toRemoveList.Clear();
-        foreach (var (id, firstSeen) in objectSpawnTimes)
+        foreach (var (id, _) in objectSpawnTimes)
         {
             var found = false;
             for (var i = 0; i < activeSliceObjects.Count; i++)
@@ -225,7 +224,7 @@ public unsafe class GoldSaucerGATEsHelper : ModuleBase
                     break;
                 }
             }
-            if (!found || IsTelegraphExpired(firstSeen)) toRemoveList.Add(id);
+            if (!found) toRemoveList.Add(id);
         }
 
         for (var i = 0; i < toRemoveList.Count; i++)
@@ -238,6 +237,7 @@ public unsafe class GoldSaucerGATEsHelper : ModuleBase
     {
         var localPlayer = LocalPlayerState.Object;
         if (localPlayer == null) return;
+        if (!GameViewHelper.TryGetProjection(out var projection)) return;
 
         foreach (var obj in activeSliceObjects)
         {
@@ -246,12 +246,12 @@ public unsafe class GoldSaucerGATEsHelper : ModuleBase
 
             if (TryGetSliceHelperType(obj, out var helperType))
             {
-                RenderSliceObject(obj.EntityID, obj.Position, obj.Rotation, helperType);
+                RenderSliceObject(in projection, obj.EntityID, obj.Position, obj.Rotation, helperType);
             }
         }
     }
 
-    private void RenderSliceObject(ulong objID, Vector3 position, float rotation, uint helperType)
+    private void RenderSliceObject(in GameViewProjection projection, ulong objID, Vector3 position, float rotation, uint helperType)
     {
         var now = Environment.TickCount64;
         if (!objectSpawnTimes.TryGetValue(objID, out var spawnTime))
@@ -265,24 +265,21 @@ public unsafe class GoldSaucerGATEsHelper : ModuleBase
         switch (helperType)
         {
             case GimmickSingleRect: // 单刀 - 蓝色矩形
-                DrawRectWorld(position, rotation + HalfPi, 25f, 5f, ColourSliceBlue);
+                DrawRectWorld(in projection, position, rotation + HalfPi, 25f, 5f, ColourSliceBlue);
                 break;
             case GimmickDoubleRect: // 双刀 - 两侧绿色矩形
-                DrawRectWorld(position, rotation + HalfPi, 25f, 5f, ColourSliceGreen);
-                DrawRectWorld(position, rotation - HalfPi, 25f, 5f, ColourSliceGreen);
+                DrawRectWorld(in projection, position, rotation + HalfPi, 25f, 5f, ColourSliceGreen);
+                DrawRectWorld(in projection, position, rotation - HalfPi, 25f, 5f, ColourSliceGreen);
                 break;
             case GimmickCircle: // 圆形 AoE - 红色
-                DrawFilledCircleWorld(position, 11f, ColourSliceRed);
+                DrawFilledCircleWorld(in projection, position, 11f, ColourSliceRed);
                 break;
         }
     }
 
-    private void DrawRectWorld(Vector3 origin, float rotation, float length, float width, uint colour)
+    private static void DrawRectWorld(in GameViewProjection projection, Vector3 origin, float rotation, float length, float width, uint colour)
     {
-        var gameGUI  = IGameGui.Instance();
         var drawList = ImGui.GetBackgroundDrawList();
-        var io       = ImGui.GetIO();
-        var displaySize = io.DisplaySize;
 
         var halfWidth = width / 2f;
         
@@ -321,21 +318,21 @@ public unsafe class GoldSaucerGATEsHelper : ModuleBase
             points[3] = curRight;
             points[4] = curCenter;
             points[5] = curLeft;
-            var anyVisible = false;
+            var validPointCount = 0;
+            var anyVisible      = false;
 
             drawList.PathClear();
             foreach (var pt in points)
             {
-                if (gameGUI.WorldToScreen(pt, out var sp))
+                if (projection.WorldToScreen(pt, out var sp, out var inView))
                 {
-                    if (sp.X >= 0f && sp.X <= displaySize.X && sp.Y >= 0f && sp.Y <= displaySize.Y)
-                        anyVisible = true;
-
+                    anyVisible |= inView;
+                    validPointCount++;
                     drawList.PathLineTo(sp);
                 }
             }
 
-            if (anyVisible)
+            if (anyVisible && validPointCount >= 3)
                 drawList.PathFillConvex(colour);
             else
                 drawList.PathClear();
@@ -346,14 +343,14 @@ public unsafe class GoldSaucerGATEsHelper : ModuleBase
         }
     }
 
-    private void DrawFilledCircleWorld(Vector3 center, float radius, uint colour)
+    private static void DrawFilledCircleWorld(in GameViewProjection projection, Vector3 center, float radius, uint colour)
     {
-        var gameGUI  = IGameGui.Instance();
         var drawList = ImGui.GetBackgroundDrawList();
 
         drawList.PathClear();
 
-        var visiblePointCount = 0;
+        var validPointCount = 0;
+        var anyVisible      = false;
         for (var i = 0; i < 40; i++)
         {
             var wp = new Vector3(
@@ -361,14 +358,15 @@ public unsafe class GoldSaucerGATEsHelper : ModuleBase
                 center.Y,
                 center.Z + radius * CircleCoses[i]);
 
-            // WorldToScreen 失败时输出坐标不可用于绘制 (相机背面的点会得到镜像伪坐标), 必须整点跳过
-            if (!gameGUI.WorldToScreen(wp, out var sp)) continue;
+            // 仅保留相机前方的投影点, 避免背面镜像伪坐标破坏多边形
+            if (!projection.WorldToScreen(wp, out var sp, out var inView)) continue;
 
+            anyVisible |= inView;
             drawList.PathLineTo(sp);
-            visiblePointCount++;
+            validPointCount++;
         }
 
-        if (visiblePointCount >= 3) drawList.PathFillConvex(colour);
+        if (anyVisible && validPointCount >= 3) drawList.PathFillConvex(colour);
         else drawList.PathClear();
     }
 
@@ -377,7 +375,7 @@ public unsafe class GoldSaucerGATEsHelper : ModuleBase
     private void OnAddonSetup(AddonEvent type, AddonArgs args)
     {
         rideShootingAddon = args != null ? (AtkUnitBase*)args.Addon.Address : RideShooting;
-        if (rideShootingAddon == null) return;
+        if (rideShootingAddon == null || wasInDuty) return;
 
         IFramework.Instance().Update += OnFrameworkUpdate;
         DLog.Debug("[GoldSaucerGATEsHelper] Entered Air Force One GATE Duty! Registered framework update.");

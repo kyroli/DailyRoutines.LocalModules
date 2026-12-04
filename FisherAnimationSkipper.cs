@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using DailyRoutines.Common.Module.Abstractions;
 using DailyRoutines.Common.Module.Enums;
 using DailyRoutines.Common.Module.Models;
@@ -14,7 +15,6 @@ using FFXIVClientStructs.FFXIV.Client.System.Resource;
 using FFXIVClientStructs.FFXIV.Client.System.Resource.Handle;
 using InteropGenerator.Runtime;
 using Lumina.Excel.Sheets;
-using OmenTools.Dalamud;
 using OmenTools.Extensions;
 using OmenTools.Interop.Game.Lumina;
 using OmenTools.OmenService;
@@ -49,23 +49,27 @@ public unsafe class FisherAnimationSkipper : ModuleBase
     {
         getResourceSyncHook = IGameInteropProvider.Instance().HookFromMemberFunction(
             typeof(ResourceManager.MemberFunctionPointers),
-            "GetResourceSync",
+            nameof(ResourceManager.MemberFunctionPointers.GetResourceSync),
             (ResourceManager.Delegates.GetResourceSync)GetResourceSyncDetour);
 
         getResourceAsyncHook = IGameInteropProvider.Instance().HookFromMemberFunction(
             typeof(ResourceManager.MemberFunctionPointers),
-            "GetResourceAsync",
+            nameof(ResourceManager.MemberFunctionPointers.GetResourceAsync),
             (ResourceManager.Delegates.GetResourceAsync)GetResourceAsyncDetour);
 
         IClientState.Instance().ClassJobChanged += OnJobChanged;
+        GameState.Instance().Logout            += ResetState;
+        GameState.Instance().Login             += OnLogin;
 
         if (GameState.IsLoggedIn)
-            OnJobChanged(LocalPlayerState.ClassJob);
+            OnLogin();
     }
 
     protected override void Uninit()
     {
         IClientState.Instance().ClassJobChanged -= OnJobChanged;
+        GameState.Instance().Logout            -= ResetState;
+        GameState.Instance().Login             -= OnLogin;
         ResetState();
 
         getResourceSyncHook?.Dispose();
@@ -108,6 +112,8 @@ public unsafe class FisherAnimationSkipper : ModuleBase
 
     #region Core Logic
 
+    private void OnLogin() => OnJobChanged(LocalPlayerState.ClassJob);
+
     private void OnJobChanged(uint jobID)
     {
         if (jobID == FisherJobID)
@@ -130,7 +136,11 @@ public unsafe class FisherAnimationSkipper : ModuleBase
     {
         if (enable)
         {
-            if (GetOrResolveAnimations().Count == 0) return;
+            if (GetOrResolveAnimations().Count == 0)
+            {
+                isSkipperEnabled = false;
+                return;
+            }
 
             getResourceSyncHook?.Enable();
             getResourceAsyncHook?.Enable();
@@ -171,11 +181,34 @@ public unsafe class FisherAnimationSkipper : ModuleBase
         if (category == null || *category != ResourceCategory.Chara || !path.HasValue)
             return false;
 
-        if (((byte*)path)[0] is not ((byte)'c' or (byte)'C'))
+        var rawSpan = MemoryMarshal.CreateReadOnlySpanFromNullTerminated(path.Value);
+        while (rawSpan.Length > 0 && rawSpan[0] <= (byte)' ')
+            rawSpan = rawSpan[1..];
+
+        if (!StartsWithCharaActionIgnoreCase(rawSpan))
             return false;
 
         var blacklist = animationBlacklist;
         return blacklist is { Count: > 0 } && blacklist.Contains(path.ToString().Trim());
+    }
+
+    private static bool StartsWithCharaActionIgnoreCase(ReadOnlySpan<byte> utf8)
+    {
+        var prefix = "chara/action/"u8;
+        if (utf8.Length < prefix.Length)
+            return false;
+
+        for (var i = 0; i < prefix.Length; i++)
+        {
+            var b = utf8[i];
+            if (b is >= (byte)'A' and <= (byte)'Z')
+                b = (byte)(b + 32);
+
+            if (b != prefix[i])
+                return false;
+        }
+
+        return true;
     }
 
     private HashSet<string> GetOrResolveAnimations()

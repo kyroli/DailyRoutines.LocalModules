@@ -24,7 +24,6 @@ using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.Network.Structures;
-using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Hooking;
 using Dalamud.Interface;
 using Dalamud.Interface.Utility.Raii;
@@ -38,6 +37,7 @@ using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using FFXIVClientStructs.FFXIV.Client.UI.Info;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using Lumina.Excel.Sheets;
+using Lumina.Text;
 using Lumina.Text.ReadOnly;
 using OmenTools;
 using OmenTools.Dalamud.Abstractions;
@@ -265,11 +265,11 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
         return true;
     }
 
-    private static bool TrySearchItemInInventory(
-        uint                    itemID,
-        bool                    isHQ,
-        out List<InventoryItem> foundItem) =>
-        Inventories.Player.TryGetItems(
+    private static bool TrySearchFirstItemInInventory(
+        uint               itemID,
+        bool               isHQ,
+        out InventoryItem* foundItem) =>
+        Inventories.Player.TryGetFirstItem(
             slot => slot.ItemId == itemID &&
                     (!isHQ || slot.Flags.HasFlag(InventoryItem.ItemFlags.HighQuality)),
             out foundItem
@@ -1694,25 +1694,25 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
 
             if (finalMarketPrice != marketPrice && Module.config.SendPriceAdjustProcessMessage)
             {
-                var isCN = IClientState.Instance().ClientLanguage == Dalamud.Game.ClientLanguage.ChineseSimplified;
-                var itemPayload = new SeStringBuilder().AddItemLink(itemMarketData.Value.Item.ItemID, itemMarketData.Value.Item.IsHQ).Build();
-                var builder = new SeStringBuilder();
+                var isCN     = IClientState.Instance().ClientLanguage == Dalamud.Game.ClientLanguage.ChineseSimplified;
+                var itemLink = CreateSafeItemLink(itemMarketData.Value.Item.ItemID, itemMarketData.Value.Item.IsHQ);
+                using var _  = SeStringBuilder.Rent(out var builder);
                 if (isCN)
                 {
-                    builder.AddText("检测到 ")
-                           .Append(itemPayload)
-                           .AddText($" 存在异常超低价 {marketPrice.ToChineseString()}，已跳过并基于 {finalMarketPrice.ToChineseString()} 进行改价。");
+                    builder.Append("检测到 ")
+                           .Append(itemLink)
+                           .Append($" 存在异常超低价 {marketPrice.ToChineseString()}，已跳过并基于 {finalMarketPrice.ToChineseString()} 进行改价。");
                 }
                 else
                 {
-                    builder.AddText("Detected abnormal low price ")
-                           .AddText(marketPrice.ToChineseString())
-                           .AddText(" for ")
-                           .Append(itemPayload)
-                           .AddText($", skipped and adjusted based on {finalMarketPrice.ToChineseString()}.");
+                    builder.Append("Detected abnormal low price ")
+                           .Append(marketPrice.ToChineseString())
+                           .Append(" for ")
+                           .Append(itemLink)
+                           .Append($", skipped and adjusted based on {finalMarketPrice.ToChineseString()}.");
                 }
 
-                NotifyHelper.Instance().Chat(new ReadOnlySeString(builder.Build().Encode()));
+                NotifyHelper.Instance().Chat(builder.ToReadOnlySeString());
             }
 
             var modifiedPrice = forcePrice > 0 ? forcePrice : GetModifiedPrice(itemConfig, finalMarketPrice);
@@ -1750,21 +1750,25 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
             {
                 if (Module.config.SendPriceAdjustProcessMessage)
                 {
-                    var isCN = IClientState.Instance().ClientLanguage == Dalamud.Game.ClientLanguage.ChineseSimplified;
-                    var builder = new SeStringBuilder();
+                    var isCN    = IClientState.Instance().ClientLanguage == Dalamud.Game.ClientLanguage.ChineseSimplified;
+                    using var _ = SeStringBuilder.Rent(out var builder);
                     if (isCN)
                     {
-                        builder.AddText("执行设定逻辑: ")
-                               .AddUiForeground(GetLoc(behavior), 67);
+                        builder.Append("执行设定逻辑: ")
+                               .PushColorType(67)
+                               .Append(GetLoc(behavior))
+                               .PopColorType();
                     }
                     else
                     {
-                        builder.AddText("Logic ")
-                               .AddUiForeground(GetLoc(behavior), 67)
-                               .AddText(" executed.");
+                        builder.Append("Logic ")
+                               .PushColorType(67)
+                               .Append(GetLoc(behavior))
+                               .PopColorType()
+                               .Append(" executed.");
                     }
 
-                    NotifyHelper.Instance().Chat(new ReadOnlySeString(builder.Build().Encode()));
+                    NotifyHelper.Instance().Chat(builder.ToReadOnlySeString());
                 }
 
                 if (behavior == AbortBehavior.无) return;
@@ -1812,12 +1816,11 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
                         taskHelper.Enqueue(
                             () =>
                             {
-                                if (!TrySearchItemInInventory(itemMarketData.Value.Item.ItemID, itemMarketData.Value.Item.IsHQ, out var foundItems) ||
-                                    foundItems is not { Count: > 0 })
+                                if (!TrySearchFirstItemInInventory(itemMarketData.Value.Item.ItemID, itemMarketData.Value.Item.IsHQ, out var foundItem) ||
+                                    foundItem == null)
                                     return false;
 
-                                var foundItem = foundItems.FirstOrDefault();
-                                return foundItem.OpenContext();
+                                return (*foundItem).OpenContext();
                             },
                             "找到物品并打开其右键菜单",
                             weight: 3
@@ -1999,6 +2002,42 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
             return (uint)Math.Clamp(calculatedPrice, 1, 999_999_999);
         }
 
+        private static ReadOnlySeString CreateSafeItemLink(uint itemID, bool isHQ)
+        {
+            try
+            {
+                var rawID       = ItemUtil.GetRawId(itemID, isHQ ? ItemKind.Hq : ItemKind.Normal);
+                var displayName = ItemUtil.GetItemName(rawID);
+                if (displayName.IsEmpty)
+                    return $"#{itemID}";
+
+                var textColor     = ItemUtil.GetItemRarityColorType(rawID);
+                var textEdgeColor = textColor + 1U;
+
+                using var _ = SeStringBuilder.Rent(out var builder);
+                var itemName = builder
+                               .PushColorType(textColor)
+                               .PushEdgeColorType(textEdgeColor)
+                               .Append(displayName)
+                               .PopEdgeColorType()
+                               .PopColorType()
+                               .ToReadOnlySeString();
+
+                itemName = ISeStringEvaluator.Instance().EvaluateFromAddon(371, [itemName]);
+
+                builder.Clear();
+                builder.PushLinkItem(rawID)
+                       .Append(itemName)
+                       .PopLink();
+
+                return builder.ToReadOnlySeString();
+            }
+            catch
+            {
+                return $"#{itemID}";
+            }
+        }
+
         private void NotifyPriceAdjustSuccessfully(
             uint itemID,
             bool isHQ,
@@ -2007,7 +2046,7 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
         {
             if (!Module.config.SendPriceAdjustProcessMessage) return;
 
-            var itemPayload = new SeStringBuilder().AddItemLink(itemID, isHQ).Build();
+            var itemLink          = CreateSafeItemLink(itemID, isHQ);
             var priceChangedValue = (long)modifiedPrice - origPrice;
 
             var priceChangeText = priceChangedValue.ToChineseString();
@@ -2020,22 +2059,22 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
             var retainer = RetainerManager.Instance()->GetActiveRetainer();
             var retainerName = retainer != null ? retainer->NameString : string.Empty;
 
-            var isCN = IClientState.Instance().ClientLanguage == Dalamud.Game.ClientLanguage.ChineseSimplified;
-            var msg = new SeStringBuilder();
+            var isCN    = IClientState.Instance().ClientLanguage == Dalamud.Game.ClientLanguage.ChineseSimplified;
+            using var _ = SeStringBuilder.Rent(out var msg);
             if (isCN)
             {
-                msg.AddText("物品价格修改成功\n物品: ")
-                   .Append(itemPayload)
-                   .AddText($"\n雇员: {retainerName}\n原价: {origPrice.ToChineseString()}\n现价: {modifiedPrice.ToChineseString()} ({priceChangeText} / {priceChangeRateText})");
+                msg.Append("物品价格修改成功\n物品: ")
+                   .Append(itemLink)
+                   .Append($"\n雇员: {retainerName}\n原价: {origPrice.ToChineseString()}\n现价: {modifiedPrice.ToChineseString()} ({priceChangeText} / {priceChangeRateText})");
             }
             else
             {
-                msg.AddText("The asking price has been updated.\nItem: ")
-                   .Append(itemPayload)
-                   .AddText($"\nRetainer: {retainerName}\nPrice Before: {origPrice.ToChineseString()}\nPrice Now: {modifiedPrice.ToChineseString()} ({priceChangeText} / {priceChangeRateText})");
+                msg.Append("The asking price has been updated.\nItem: ")
+                   .Append(itemLink)
+                   .Append($"\nRetainer: {retainerName}\nPrice Before: {origPrice.ToChineseString()}\nPrice Now: {modifiedPrice.ToChineseString()} ({priceChangeText} / {priceChangeRateText})");
             }
 
-            NotifyHelper.Instance().Chat(new ReadOnlySeString(msg.Build().Encode()));
+            NotifyHelper.Instance().Chat(msg.ToReadOnlySeString());
         }
 
         private void NotifyAbortCondition(
@@ -2046,30 +2085,34 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
         {
             if (!Module.config.SendPriceAdjustProcessMessage) return;
 
-            var itemPayload = new SeStringBuilder().AddItemLink(itemID, isHQ).Build();
-            var retainer = RetainerManager.Instance()->GetActiveRetainer();
+            var itemLink     = CreateSafeItemLink(itemID, isHQ);
+            var retainer     = RetainerManager.Instance()->GetActiveRetainer();
             var retainerName = retainer != null ? retainer->NameString : string.Empty;
 
-            var isCN = IClientState.Instance().ClientLanguage == Dalamud.Game.ClientLanguage.ChineseSimplified;
-            var msg = new SeStringBuilder();
+            var isCN    = IClientState.Instance().ClientLanguage == Dalamud.Game.ClientLanguage.ChineseSimplified;
+            using var _ = SeStringBuilder.Rent(out var msg);
             if (isCN)
             {
-                msg.AddText("检测到意外情况: ")
-                   .AddUiForeground(GetAbortConditionName(condition), 60)
-                   .AddText($"\n物品: ")
-                   .Append(itemPayload)
-                   .AddText($"\n雇员: {retainerName} [当前市场最低价: {marketPrice.ToChineseString()}]");
+                msg.Append("检测到意外情况: ")
+                   .PushColorType(60)
+                   .Append(GetAbortConditionName(condition))
+                   .PopColorType()
+                   .Append("\n物品: ")
+                   .Append(itemLink)
+                   .Append($"\n雇员: {retainerName} [当前市场最低价: {marketPrice.ToChineseString()}]");
             }
             else
             {
-                msg.AddText("Exception Occurred: ")
-                   .AddUiForeground(GetAbortConditionName(condition), 60)
-                   .AddText($"\nItem: ")
-                   .Append(itemPayload)
-                   .AddText($"\nRetainer: {retainerName} [Current Market Min Price: {marketPrice.ToChineseString()}]");
+                msg.Append("Exception Occurred: ")
+                   .PushColorType(60)
+                   .Append(GetAbortConditionName(condition))
+                   .PopColorType()
+                   .Append("\nItem: ")
+                   .Append(itemLink)
+                   .Append($"\nRetainer: {retainerName} [Current Market Min Price: {marketPrice.ToChineseString()}]");
             }
 
-            NotifyHelper.Instance().Chat(new ReadOnlySeString(msg.Build().Encode()));
+            NotifyHelper.Instance().Chat(msg.ToReadOnlySeString());
         }
 
         private static bool TryGetSameItemSlots(uint itemID, out List<ushort> slots)
@@ -2539,17 +2582,6 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
                 return false;
             }
 
-            public void SetPrice(string key, uint price)
-            {
-                data[key] = new CacheEntry
-                {
-                    Price          = price,
-                    Prices         = [price],
-                    LastUpdateTime = StandardTimeManager.Instance().Now
-                };
-                LastUpdateTime = StandardTimeManager.Instance().Now;
-            }
-
             public void SetPrices(string key, List<uint> prices)
             {
                 data[key] = new CacheEntry
@@ -2684,7 +2716,7 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
                         () =>
                         {
                             if (taskHelper.AbortByConflictKey(Module)) return true;
-                            var addon = AddonHelper.GetByName("RetainerItemTransferProgress");
+                            var addon = RetainerItemTransferProgress;
                             if (!addon->IsAddonAndNodesReady()) return false;
 
                             var progress = addon->AtkValues[2].Float;
@@ -2849,15 +2881,15 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
             var retainerCount = retainerManager->GetRetainerCount();
             if (retainerCount == 0) return;
 
-            var totalGilAmount = 0U;
-            for (var i = 0U; i < GetValidRetainerCount(_ => true, out _); i++)
+            var totalGilAmount = 0UL;
+            for (var i = 0U; i < retainerCount; i++)
             {
                 var retainer = retainerManager->GetRetainerBySortedIndex(i);
                 if (retainer != null)
                     totalGilAmount += retainer->Gil;
             }
 
-            var avgAmount = (uint)Math.Floor(totalGilAmount / (double)retainerCount);
+            var avgAmount = (uint)(totalGilAmount / retainerCount);
 
             if (avgAmount <= 1)
             {
@@ -3206,10 +3238,10 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
             new(
                 AbortCondition.大于可接受降价值,
                 (cfg, orig, modified, _) =>
-                    cfg.PriceMaxReduction != 0         &&
+                    cfg.PriceMaxReduction > 0          &&
                     orig                  != 999999999 &&
-                    orig - modified       > 0          &&
-                    orig - modified       > cfg.PriceMaxReduction
+                    orig                  > modified   &&
+                    orig - modified       > (uint)cfg.PriceMaxReduction
             ),
             new(
                 AbortCondition.低于收购价,
