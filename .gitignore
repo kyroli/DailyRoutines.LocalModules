@@ -1,20 +1,5 @@
-# IDE & Build
-.idea/
 .vs/
-bin/
 obj/
+bin/
 *.user
-*.userosscache
-*.sln.doccache
-
-# Temporary files
-*.tmp
-*.log
-
-# Reference Materials (Local only)
-_Refs/
-_References/
-*.bak
-
-# Custom modules
-AGENTS.md
+.idea/

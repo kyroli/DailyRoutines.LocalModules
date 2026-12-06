@@ -1,22 +1,13 @@
 #nullable enable
 
-using System;
-using System.Collections.Generic;
 using System.Collections.Frozen;
 using DailyRoutines.Common.Module.Abstractions;
 using DailyRoutines.Common.Module.Enums;
 using DailyRoutines.Common.Module.Models;
 using DailyRoutines.Extensions;
-using Dalamud.Game;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
-using Dalamud.Plugin.Services;
 using OmenTools.Interop.Game.AddonEvent;
-using OmenTools.Extensions;
-using Dalamud.Bindings.ImGui;
-using Dalamud.Interface.Utility.Raii;
-using static OmenTools.Info.Game.Data.Addons;
-using static OmenTools.Global.Globals;
 
 namespace DailyRoutines.ModulesPublic;
 
@@ -54,21 +45,20 @@ public class AutoJumboCactpotCustom : ModuleBase
                 "Selection Mode", "Fully Random", "Fixed Number", "Synchronized", "Input Number", "(Randomize first; purchases within 15 seconds share the number)")
         };
 
-        KeyValuePair<Mode, string>[] pairs = [
-            new(Mode.Random, Loc.ModeRandom),
-            new(Mode.Fixed, Loc.ModeFixed),
-            new(Mode.RandomOnce, Loc.ModeSync)
-        ];
-        NumberModeLoc = pairs.ToFrozenDictionary();
+        NumberModeLoc = new Dictionary<Mode, string>
+        {
+            [Mode.Random]     = Loc.ModeRandom,
+            [Mode.Fixed]      = Loc.ModeFixed,
+            [Mode.RandomOnce] = Loc.ModeSync
+        }.ToFrozenDictionary();
 
         TaskHelper ??= new() { TimeoutMS = 5_000 };
 
         IAddonLifecycle.Instance().RegisterListener(AddonEvent.PostSetup, "LotteryWeeklyInput", OnAddon);
-        
         if (LotteryWeeklyInput->IsAddonAndNodesReady())
             OnAddon(AddonEvent.PostSetup, null!);
     }
-    
+
     protected override void Uninit()
     {
         IAddonLifecycle.Instance().UnregisterListener(OnAddon);
@@ -78,17 +68,17 @@ public class AutoJumboCactpotCustom : ModuleBase
 
     protected override void ConfigUI()
     {
-        ImGui.SetNextItemWidth(180f * GlobalUIScale); 
+        ImGui.SetNextItemWidth(180f * GlobalUIScale);
 
         using (var combo = ImRaii.Combo(Loc.SelectionMode, NumberModeLoc.GetValueOrDefault(config.NumberMode, string.Empty)))
         {
             if (combo)
             {
-                foreach (var (modeKey, modeName) in NumberModeLoc)
+                foreach (var modePair in NumberModeLoc)
                 {
-                    if (ImGui.Selectable(modeName, modeKey == config.NumberMode))
+                    if (ImGui.Selectable(modePair.Value, modePair.Key == config.NumberMode))
                     {
-                        config.NumberMode = modeKey;
+                        config.NumberMode = modePair.Key;
                         config.Save(this);
                     }
                 }
@@ -98,8 +88,9 @@ public class AutoJumboCactpotCustom : ModuleBase
         if (config.NumberMode == Mode.Fixed)
         {
             ImGui.SameLine();
+
             ImGui.SetNextItemWidth(100f * GlobalUIScale);
-            ImGui.InputInt($"##{Loc.InputNumber}", ref config.FixedNumber);
+            ImGui.InputInt(Loc.InputNumber, ref config.FixedNumber);
 
             if (ImGui.IsItemDeactivatedAfterEdit())
             {
@@ -114,49 +105,54 @@ public class AutoJumboCactpotCustom : ModuleBase
         }
     }
 
-    private unsafe void OnAddon(AddonEvent type, AddonArgs args)
+    private unsafe void OnAddon
+    (
+        AddonEvent type,
+        AddonArgs  args
+    )
     {
         TaskHelper?.Abort();
 
-        TaskHelper?.Enqueue(() =>
-        {
-            if (!ICondition.Instance().IsOccupiedInEvent)
+        TaskHelper?.Enqueue
+        (() =>
             {
-                TaskHelper?.Abort();
+                if (!ICondition.Instance().IsOccupiedInEvent)
+                {
+                    TaskHelper?.Abort();
+                    return true;
+                }
+
+                if (!LotteryWeeklyInput->IsAddonAndNodesReady()) return false;
+
+                var number = config.NumberMode switch
+                {
+                    Mode.Random     => Random.Shared.Next(0, 10000),
+                    Mode.Fixed      => Math.Clamp(config.FixedNumber, 0, 9999),
+                    Mode.RandomOnce => GetOrGenerateSessionNumber(Environment.TickCount64),
+                    _               => 0
+                };
+
+                LotteryWeeklyInput->Callback(number);
                 return true;
             }
+        );
 
-            if (!LotteryWeeklyInput->IsAddonAndNodesReady()) return false;
-
-            var currentTime = Environment.TickCount64;
-
-            var number = config.NumberMode switch
+        TaskHelper?.Enqueue
+        (() =>
             {
-                Mode.Random     => Random.Shared.Next(0, 10000),
-                Mode.Fixed      => Math.Clamp(config.FixedNumber, 0, 9999),
-                Mode.RandomOnce => GetOrGenerateSessionNumber(currentTime),
-                _               => 0
-            };
+                if (!ICondition.Instance().IsOccupiedInEvent) return true;
 
-            LotteryWeeklyInput->Callback(number);
-            return true;
-        });
-
-        TaskHelper?.Enqueue(() =>
-        {
-            if (!ICondition.Instance().IsOccupiedInEvent) return true;
-
-            AddonSelectYesnoEvent.ClickYes();
-            return false;
-        });
+                AddonSelectYesnoEvent.ClickYes();
+                return false;
+            }
+        );
     }
 
     private int GetOrGenerateSessionNumber(long currentTime)
     {
         if (currentTime - lastExecuteTime > 15000 || sessionRandomNumber == -1)
-        {
             sessionRandomNumber = Random.Shared.Next(0, 10000);
-        }
+
         lastExecuteTime = currentTime;
         return sessionRandomNumber;
     }
@@ -167,7 +163,7 @@ public class AutoJumboCactpotCustom : ModuleBase
         public Mode NumberMode  = Mode.Random;
     }
 
-    public enum Mode
+    private enum Mode
     {
         Random,
         Fixed,

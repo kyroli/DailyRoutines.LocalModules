@@ -1,32 +1,19 @@
 #nullable enable
 
-using System;
-using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
-using DailyRoutines.Common.Module.Abstractions;
 using DailyRoutines.Common.Module.Enums;
 using DailyRoutines.Common.Module.Models;
-using Dalamud.Game;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
-using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game.GoldSaucer;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using FFXIVClientStructs.FFXIV.Component.GUI;
-using Dalamud.Bindings.ImGui;
-using OmenTools;
 using OmenTools.Dalamud;
-using OmenTools.Dalamud.Helpers;
-using OmenTools.Extensions;
 using OmenTools.Interop.Game.Helpers;
 using OmenTools.Interop.Game.Models;
-using OmenTools.OmenService;
 using OmenTools.Threading;
-using IGameObject = OmenTools.Dalamud.Services.Game.Object.Abstractions.ObjectKinds.IGameObject;
-using IObjectTable = OmenTools.Dalamud.Services.Game.Object.Abstractions.IObjectTable;
 using ObjectKind = Dalamud.Game.ClientState.Objects.Enums.ObjectKind;
-using static OmenTools.Info.Game.Data.Addons;
 
 namespace DailyRoutines.ModulesPublic;
 
@@ -65,27 +52,20 @@ public unsafe class GoldSaucerGATEsHelper : ModuleBase
         helperType = 0;
         if (!gameObject.IsValid()) return false;
 
-        if (gameObject.ObjectKind == ObjectKind.EventObj && gameObject.DataID is >= GimmickSingleRect and <= GimmickCircle)
+        if (gameObject.DataID is >= GimmickSingleRect and <= GimmickCircle)
         {
             helperType = gameObject.DataID;
             return true;
         }
 
-        if (gameObject.GimmickID is >= GimmickSingleRect and <= GimmickCircle)
+        if (gameObject.ObjectKind == ObjectKind.EventObj &&
+            gameObject.GimmickID is >= GimmickSingleRect and <= GimmickCircle)
         {
             helperType = gameObject.GimmickID;
             return true;
         }
 
-        helperType = gameObject.DataID switch
-        {
-            HelperSingleRectOID or GimmickSingleRect => GimmickSingleRect,
-            HelperDoubleRectOID or GimmickDoubleRect => GimmickDoubleRect,
-            HelperCircleOID     or GimmickCircle     => GimmickCircle,
-            _                                        => 0
-        };
-
-        return helperType != 0;
+        return false;
     }
 
     protected override void Init()
@@ -421,24 +401,26 @@ public unsafe class GoldSaucerGATEsHelper : ModuleBase
         var sentinel = *(nint*)(context + 0xC58);
         if (sentinel == 0) return 0;
 
-        nint best = 0;
-        var node = *(nint*)(sentinel + 0x00);
+        nint  best      = 0;
+        short bestScore = 0;
+        var   node      = *(nint*)(sentinel + 0x00);
 
         for (var i = 0; i < MaxTargetWalk && node != 0 && node != sentinel; i++, node = *(nint*)(node + 0x00))
         {
             var target = *(nint*)(node + 0x10);
             if (target == 0) continue;
 
-            var kind = *(int*)(target + 0x4C);
-            var subState = *(int*)(target + 0x50);
+            var kind       = *(int*)(target + 0x4C);
+            var subState   = *(int*)(target + 0x50);
             var targetType = *(nint*)(target + 0x40);
 
             if (kind != 2 || subState != 0 || targetType == 0) continue;
 
             var score = *(short*)(targetType + 0x04);
-            if (score < 0) continue;
+            if (score < bestScore) continue;
 
-            best = target;
+            best      = target;
+            bestScore = score;
         }
 
         return best;
@@ -477,12 +459,9 @@ public unsafe class GoldSaucerGATEsHelper : ModuleBase
     private const float HalfPi             = MathF.PI / 2f;
     private const float MaxDistanceSquared = 30f * 30f;
 
-    private const uint GimmickSingleRect   = 2010777;
-    private const uint GimmickDoubleRect   = 2010778;
-    private const uint GimmickCircle       = 2010779;
-    private const uint HelperSingleRectOID = 0x1EAE99;
-    private const uint HelperDoubleRectOID = 0x1EAE9A;
-    private const uint HelperCircleOID     = 0x1EAE9B;
+    private const uint GimmickSingleRect = 2010777;
+    private const uint GimmickDoubleRect = 2010778;
+    private const uint GimmickCircle     = 2010779;
 
     private const uint ColourWindGreen  = 0xFF00FF00;
     private const uint ColourWindRed    = 0xFF0000FF;

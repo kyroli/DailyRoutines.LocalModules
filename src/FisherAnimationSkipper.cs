@@ -1,23 +1,15 @@
 #nullable enable
 
-using System;
-using System.Collections.Generic;
 using System.Runtime.InteropServices;
-using DailyRoutines.Common.Module.Abstractions;
 using DailyRoutines.Common.Module.Enums;
 using DailyRoutines.Common.Module.Models;
 using DailyRoutines.Manager;
-using Dalamud.Bindings.ImGui;
-using Dalamud.Game;
 using Dalamud.Hooking;
-using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.System.Resource;
 using FFXIVClientStructs.FFXIV.Client.System.Resource.Handle;
 using InteropGenerator.Runtime;
 using Lumina.Excel.Sheets;
-using OmenTools.Extensions;
 using OmenTools.Interop.Game.Lumina;
-using OmenTools.OmenService;
 
 namespace DailyRoutines.ModulesPublic;
 

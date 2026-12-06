@@ -1,10 +1,11 @@
 # DailyRoutines Local Modules
 
 > 个人自用的 DailyRoutines (DR) 本地模块集合，按插件内的原生分类整理。
+> 预编译 `.dll` 位于 `dist/` 目录，源码位于 `src/` 目录。
 
 ## 界面 (Interface)
 
-### “跨界传送”大区分组 · [`WorldTravelGroup.cs`](WorldTravelGroup.cs)
+### “跨界传送”大区分组 · `WorldTravelGroup`
 
 在原生“跨界传送”窗口内按陆行鸟、莫古力、猫小胖、豆豆柴四列展示全部服务器，点击直接触发原生确认流程（仅国服）。
 
@@ -15,7 +16,7 @@
   <img src="images/wtg_preview.png" alt="“跨界传送”大区分组界面效果" width="600" />
 </p>
 
-### 天书连线概率 · [`WondrousTailsPredictor.cs`](WondrousTailsPredictor.cs)
+### 天书连线概率 · `WondrousTailsPredictor`
 
 在库洛的奇谈书界面实时计算 1 / 2 / 3 条连线概率并按阈值配色提示，辅助洗牌决策。
 
@@ -26,7 +27,7 @@
   <img src="images/wt_preview.png" alt="天书连线概率界面效果" width="600" />
 </p>
 
-### 自动雇员作业(改) · [`AutoRetainerWorkCustom.cs`](AutoRetainerWorkCustom.cs)
+### 自动雇员作业(改) · `AutoRetainerWorkCustom`
 
 基于官方 `AutoRetainerWork` 修改，新增：
 
@@ -42,7 +43,7 @@
 
 ## 金碟游乐场 (Gold Saucer)
 
-### 九宫幻卡自动化 · [`AutoTripleTriad.cs`](AutoTripleTriad.cs)
+### 九宫幻卡自动化 · `AutoTripleTriad`
 
 自动与 NPC 连续进行九宫幻卡对战，支持按指定次数或集齐未拥有卡牌后停止、自动选用最高胜率卡组及实时显示掉落状态。
 
@@ -56,7 +57,7 @@
   <img src="images/att_preview.png" alt="九宫幻卡自动化面板预览" width="600" />
 </p>
 
-### 金碟机遇临门辅助 · [`GoldSaucerGATEsHelper.cs`](GoldSaucerGATEsHelper.cs)
+### 金碟机遇临门辅助 · `GoldSaucerGATEsHelper`
 
 部分功能移植自 Saucy：
 
@@ -72,7 +73,7 @@
   <img src="images/gsgh_preview_slice.png" alt="必中一闪快刀斩魔范围绘制" width="269" />
 </p>
 
-### 自动每周仙人仙彩(改) · [`AutoJumboCactpotCustom.cs`](AutoJumboCactpotCustom.cs)
+### 自动每周仙人仙彩(改) · `AutoJumboCactpotCustom`
 
 基于官方 `AutoJumboCactpot` 修改，新增“一号多买”模式（首张随机生成，15 秒内后续购买沿用同一号码）。
 
@@ -85,7 +86,7 @@
 
 ## 常规 (General)
 
-### 自动任务说话 · [`AutoQuestSay.cs`](AutoQuestSay.cs)
+### 自动任务说话 · `AutoQuestSay`
 
 点击任务目标时自动解析本地任务文本并在 `/say` 频道发送要求台词，支持中、日、英、德、法客户端。
 
@@ -98,7 +99,7 @@
 
 ## 生产与采集 (Craft & Gather)
 
-### 捕鱼人动画跳过 · [`FisherAnimationSkipper.cs`](FisherAnimationSkipper.cs)
+### 捕鱼人动画跳过 · `FisherAnimationSkipper`
 
 跳过抛竿、提竿、收杆等大部分钓鱼动画；切职捕鱼人时自动显示悬浮开关，切出自动关闭并还原。
 
@@ -108,7 +109,7 @@
 
 ## 使用方法 (Usage)
 
-1. 按需下载对应的 `.cs` 单文件模块。
+1. 从 `dist/` 目录按需下载对应的 `.dll` 模块文件。
 2. 在 DailyRoutines 设置 → **本地模块** 中点击 **+ 添加**，填入路径并开启加载。
 3. 在对应分类标签页中启用模块。
 
