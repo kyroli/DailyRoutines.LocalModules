@@ -6,7 +6,7 @@ using AddonToolkit.BaseTypes;
 using AddonToolkit.Classes;
 using AddonToolkit.Enums;
 using AddonToolkit.Nodes;
-using DailyRoutines.Common.Info;
+using DailyRoutines.Info;
 using DailyRoutines.Extensions;
 using DailyRoutines.Internal;
 using Dalamud.Game.Addon.Lifecycle;
@@ -91,9 +91,10 @@ public unsafe partial class AutoRetainerWorkCustom
             contextMenuEntry = new(this);
             priceAdjustAddon = new(this)
             {
-                InternalName = "DRRetainerPriceAdjustCustom",
-                Title        = GetLoc("AutoRetainerWork-PriceAdjust-Title"),
-                Size         = new(260f, 320f)
+                InternalName       = "DRRetainerPriceAdjustCustom",
+                Title              = GetLoc("AutoRetainerWork-PriceAdjust-Title"),
+                Size               = new(260f, 320f),
+                NavigationWrapMode = NavigationWrapMode.Vertical
             };
 
             IMarketBoard.Instance().HistoryReceived   += OnHistoryReceived;
@@ -408,7 +409,7 @@ public unsafe partial class AutoRetainerWorkCustom
             {
                 if (selectedItemConfig.AdjustBehavior == AdjustBehavior.固定值)
                 {
-                    var originalValue = selectedItemConfig.AdjustValues[AdjustBehavior.固定值];
+                    var originalValue = selectedItemConfig.AdjustValues.GetValueOrDefault(AdjustBehavior.固定值, 1);
                     ImGui.SetNextItemWidth(100f * GlobalUIScale);
                     ImGui.InputInt(GetLoc("AutoRetainerWork-PriceAdjust-ValueReduction"), ref originalValue);
 
@@ -423,7 +424,7 @@ public unsafe partial class AutoRetainerWorkCustom
 
                 if (selectedItemConfig.AdjustBehavior == AdjustBehavior.百分比)
                 {
-                    var originalValue = selectedItemConfig.AdjustValues[AdjustBehavior.百分比];
+                    var originalValue = selectedItemConfig.AdjustValues.GetValueOrDefault(AdjustBehavior.百分比, 10);
                     ImGui.SetNextItemWidth(100f * GlobalUIScale);
                     ImGui.InputInt(GetLoc("AutoRetainerWork-PriceAdjust-PercentageReduction"), ref originalValue);
 
@@ -1425,8 +1426,8 @@ public unsafe partial class AutoRetainerWorkCustom
 
             var calculatedPrice = config.AdjustBehavior switch
             {
-                AdjustBehavior.固定值 => (long)marketPrice - config.AdjustValues[AdjustBehavior.固定值],
-                AdjustBehavior.百分比 => (long)Math.Round(marketPrice * (1.0 - (config.AdjustValues[AdjustBehavior.百分比] / 100.0))),
+                AdjustBehavior.固定值 => (long)marketPrice - config.AdjustValues.GetValueOrDefault(AdjustBehavior.固定值, 1),
+                AdjustBehavior.百分比 => (long)Math.Round(marketPrice * (1.0 - (config.AdjustValues.GetValueOrDefault(AdjustBehavior.百分比, 10) / 100.0))),
                 _                   => marketPrice
             };
 
@@ -1441,31 +1442,11 @@ public unsafe partial class AutoRetainerWorkCustom
         {
             try
             {
-                var rawID       = ItemUtil.GetRawId(itemID, isHQ ? ItemKind.Hq : ItemKind.Normal);
-                var displayName = ItemUtil.GetItemName(rawID);
-                if (displayName.IsEmpty)
-                    return $"#{itemID}";
-
-                var textColor     = ItemUtil.GetItemRarityColorType(rawID);
-                var textEdgeColor = textColor + 1U;
-
-                using var _ = SeStringBuilder.Rent(out var builder);
-                var itemName = builder
-                               .PushColorType(textColor)
-                               .PushEdgeColorType(textEdgeColor)
-                               .Append(displayName)
-                               .PopEdgeColorType()
-                               .PopColorType()
-                               .ToReadOnlySeString();
-
-                itemName = ISeStringEvaluator.Instance().EvaluateFromAddon(371, [itemName]);
-
-                builder.Clear();
-                builder.PushLinkItem(rawID)
-                       .Append(itemName)
-                       .PopLink();
-
-                return builder.ToReadOnlySeString();
+                return SeStringBuilder.Build
+                (
+                    (itemID, isHQ),
+                    static (builder, state) => builder.PushItemLink(state.itemID, state.isHQ ? ItemKind.Hq : ItemKind.Normal)
+                );
             }
             catch
             {
@@ -1806,10 +1787,11 @@ public unsafe partial class AutoRetainerWorkCustom
 
                 AutoAdjustPriceCheckbox = new()
                 {
-                    String      = GetLoc("AutoRetainerWork-PriceAdjust-AutoAdjustWhenNewOnSale"),
-                    TextTooltip = GetLoc("AutoRetainerWork-PriceAdjust-AutoAdjustWhenNewOnSale-Help"),
-                    Size        = new(rootContainer.Width, 28),
-                    IsChecked   = worker.Module.config.AutoPriceAdjustWhenNewOnSale,
+                    String            = GetLoc("AutoRetainerWork-PriceAdjust-AutoAdjustWhenNewOnSale"),
+                    TextTooltip       = GetLoc("AutoRetainerWork-PriceAdjust-AutoAdjustWhenNewOnSale-Help"),
+                    Size              = new(rootContainer.Width, 28),
+                    IsChecked         = worker.Module.config.AutoPriceAdjustWhenNewOnSale,
+                    DisableAutoResize = true,
                     OnClick = value =>
                     {
                         worker.Module.config.AutoPriceAdjustWhenNewOnSale = value;
@@ -1820,10 +1802,11 @@ public unsafe partial class AutoRetainerWorkCustom
 
                 AutoOnSaleCheckbox = new()
                 {
-                    String      = GetLoc("AutoRetainerWork-PriceAdjust-AutoOnSale"),
-                    TextTooltip = GetLoc("AutoRetainerWork-PriceAdjust-AutoOnSale-Help"),
-                    Size        = new(rootContainer.Width, 28),
-                    IsChecked   = worker.Module.config.AutoOnSale,
+                    String            = GetLoc("AutoRetainerWork-PriceAdjust-AutoOnSale"),
+                    TextTooltip       = GetLoc("AutoRetainerWork-PriceAdjust-AutoOnSale-Help"),
+                    Size              = new(rootContainer.Width, 28),
+                    IsChecked         = worker.Module.config.AutoOnSale,
+                    DisableAutoResize = true,
                     OnClick = value =>
                     {
                         worker.Module.config.AutoOnSale = value;
@@ -1834,9 +1817,10 @@ public unsafe partial class AutoRetainerWorkCustom
 
                 NotifyPriceAdjustCheckbox = new()
                 {
-                    String    = GetLoc("AutoRetainerWork-PriceAdjust-SendProcessMessage"),
-                    Size      = new(rootContainer.Width, 28),
-                    IsChecked = worker.Module.config.SendPriceAdjustProcessMessage,
+                    String            = GetLoc("AutoRetainerWork-PriceAdjust-SendProcessMessage"),
+                    Size              = new(rootContainer.Width, 28),
+                    IsChecked         = worker.Module.config.SendPriceAdjustProcessMessage,
+                    DisableAutoResize = true,
                     OnClick = value =>
                     {
                         worker.Module.config.SendPriceAdjustProcessMessage = value;

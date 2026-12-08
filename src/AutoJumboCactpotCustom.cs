@@ -1,9 +1,9 @@
 #nullable enable
 
 using System.Collections.Frozen;
-using DailyRoutines.Common.Module.Abstractions;
-using DailyRoutines.Common.Module.Enums;
-using DailyRoutines.Common.Module.Models;
+using DailyRoutines.Module.Abstractions;
+using DailyRoutines.Module.Enums;
+using DailyRoutines.Module.Models;
 using DailyRoutines.Extensions;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;

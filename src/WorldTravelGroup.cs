@@ -5,14 +5,15 @@ using AddonToolkit.Classes;
 using AddonToolkit.Enums;
 using AddonToolkit.Nodes;
 using AddonToolkit.Styles;
-using DailyRoutines.Common.Module.Enums;
-using DailyRoutines.Common.Module.Models;
+using DailyRoutines.Module.Enums;
+using DailyRoutines.Module.Models;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Game.Text.SeStringHandling;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using Lumina.Text.ReadOnly;
+using OmenTools.Info.Lumina;
 using OmenTools.Interop.Game.Lumina;
 using AgentWorldTravel = FFXIVClientStructs.Expansion.FFXIV.Client.UI.Agent.AgentWorldTravel;
 
@@ -33,11 +34,11 @@ public unsafe class WorldTravelGroup : ModuleBase
         ReportURL = "https://github.com/kyroli/DailyRoutines.LocalModules/issues"
     };
 
+    public override ModuleBehaviour Behaviour { get; } = new() { CNOnly = true };
+
     public override string ModuleName => nameof(WorldTravelGroup);
 
     private const string AddonName            = "WorldTravelSelect";
-    private const int    DataCenterCount      = 4;
-    private const int    WorldCount           = 28;
     private const uint   NoticePaneNodeID     = 22;
     private const float  NoticeOrigY          = 42f;
     private const ushort NoticeOrigHeight     = 490;
@@ -48,26 +49,10 @@ public unsafe class WorldTravelGroup : ModuleBase
     private const uint   ReasonUnavailable    = 2u;
     private const uint   ReasonLogMessageMask = 0x8000_0000u;
 
-    private static readonly byte[]      CNDataCenterIDs = [101, 102, 103, 104];
-    private static readonly WorldMeta[] CNWorldMetas    =
-    [
-        // 陆行鸟
-        new(1042, 0, 0), new(1044, 0, 1), new(1081, 0, 2), new(1060, 0, 3),
-        new(1167, 0, 4), new(1173, 0, 5), new(1174, 0, 6), new(1175, 0, 7),
-        // 莫古力
-        new(1170, 1, 0), new(1171, 1, 1), new(1172, 1, 2), new(1076, 1, 3),
-        new(1113, 1, 4), new(1121, 1, 5), new(1166, 1, 6), new(1176, 1, 7),
-        // 猫小胖
-        new(1043, 2, 0), new(1169, 2, 1), new(1106, 2, 2), new(1045, 2, 3),
-        new(1177, 2, 4), new(1178, 2, 5), new(1179, 2, 6),
-        // 豆豆柴
-        new(1192, 3, 0), new(1183, 3, 1), new(1180, 3, 2), new(1186, 3, 3),
-        new(1201, 3, 4)
-    ];
-
-    private readonly WorldSlot[] slots            = new WorldSlot[WorldCount];
-    private readonly string[]    cachedDCNames    = new string[DataCenterCount];
-    private readonly string[]    cachedWorldNames = new string[WorldCount];
+    private WorldMeta[] worldMetas       = [];
+    private WorldSlot[] slots            = [];
+    private string[]    cachedDCNames    = [];
+    private string[]    cachedWorldNames = [];
 
     private CustomEventListener? sharedEventListener;
     private ResNode?          rootContainer;
@@ -83,14 +68,32 @@ public unsafe class WorldTravelGroup : ModuleBase
 
     protected override void Init()
     {
-        if (!GameState.IsCN)
-            return;
+        var dcWorlds   = Sheets.CNDataCenterWorlds;
+        var worldCount = 0;
 
-        for (var i = 0; i < DataCenterCount; i++)
-            cachedDCNames[i] = LuminaWrapper.GetDataCenterName(CNDataCenterIDs[i]);
+        cachedDCNames = new string[dcWorlds.Length];
+        for (var col = 0; col < dcWorlds.Length; col++)
+        {
+            cachedDCNames[col]  = LuminaWrapper.GetDataCenterName(dcWorlds[col].DataCenterID);
+            worldCount         += dcWorlds[col].WorldIDs.Length;
+        }
 
-        for (var i = 0; i < WorldCount; i++)
-            cachedWorldNames[i] = LuminaWrapper.GetWorldName(CNWorldMetas[i].WorldID);
+        worldMetas       = new WorldMeta[worldCount];
+        slots            = new WorldSlot[worldCount];
+        cachedWorldNames = new string[worldCount];
+
+        var index = 0;
+        for (var col = 0; col < dcWorlds.Length; col++)
+        {
+            var worldIDs = dcWorlds[col].WorldIDs;
+            for (var row = 0; row < worldIDs.Length; row++)
+            {
+                var worldID = (ushort)worldIDs[row];
+                worldMetas[index]       = new WorldMeta(worldID, (byte)col, (byte)row);
+                cachedWorldNames[index] = LuminaWrapper.GetWorldName(worldID);
+                index++;
+            }
+        }
 
         currentWorldTooltip = ISeStringEvaluator.Instance().EvaluateFromLogMessage(9407);
         unavailableTooltip  = LuminaWrapper.GetAddonText(12515);
@@ -149,7 +152,7 @@ public unsafe class WorldTravelGroup : ModuleBase
 
     private void SyncAddon(AtkUnitBase* addon)
     {
-        if (!GameState.IsCN || addon->RootNode == null)
+        if (addon->RootNode == null)
             return;
 
         SetLeftListVisible(addon, false);
@@ -268,7 +271,7 @@ public unsafe class WorldTravelGroup : ModuleBase
         hoverHighlight.NineGrid = hoverHighlight.ResolvedStyle.GetButtonSpec(ButtonStyle.ListItem).Background;
         hoverHighlight.AttachNode(rootContainer, NodePosition.AsLastChild);
 
-        for (var col = 0; col < DataCenterCount; col++)
+        for (var col = 0; col < cachedDCNames.Length; col++)
         {
             var colX = col * 128f;
 
@@ -294,9 +297,9 @@ public unsafe class WorldTravelGroup : ModuleBase
             separator.AttachNode(rootContainer, NodePosition.AsLastChild);
         }
 
-        for (var i = 0; i < WorldCount; i++)
+        for (var i = 0; i < worldMetas.Length; i++)
         {
-            var meta = CNWorldMetas[i];
+            var meta = worldMetas[i];
             var colX = meta.Col * 128f;
             var rowY = 34f + (meta.Row * 28f);
 
@@ -352,7 +355,7 @@ public unsafe class WorldTravelGroup : ModuleBase
         hoveredSlotIndex = -1;
         attachedAddonID  = 0;
 
-        for (var i = 0; i < WorldCount; i++)
+        for (var i = 0; i < slots.Length; i++)
         {
             var resNode = slots[i].TextNode?.ResNode;
             if (resNode != null && sharedEventListener != null)
@@ -378,7 +381,7 @@ public unsafe class WorldTravelGroup : ModuleBase
         var currentWorld     = (ushort)GameState.CurrentWorld;
         var currentHomeWorld = (ushort)GameState.HomeWorld;
 
-        for (var i = 0; i < WorldCount; i++)
+        for (var i = 0; i < slots.Length; i++)
         {
             ref var slot = ref slots[i];
             if (slot.TextNode == null)
@@ -535,7 +538,7 @@ public unsafe class WorldTravelGroup : ModuleBase
         AtkEventData*     data
     )
     {
-        if ((uint)eventParam >= WorldCount)
+        if ((uint)eventParam >= slots.Length)
             return;
 
         HandleSlotEvent(eventType, eventParam, data != null ? data->MouseData.ButtonId : (byte)0);

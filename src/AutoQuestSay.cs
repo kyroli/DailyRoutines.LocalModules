@@ -2,8 +2,8 @@
 
 using System.Numerics;
 using System.Text.RegularExpressions;
-using DailyRoutines.Common.Module.Enums;
-using DailyRoutines.Common.Module.Models;
+using DailyRoutines.Module.Enums;
+using DailyRoutines.Module.Models;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Enums;
 using FFXIVClientStructs.FFXIV.Client.Game;

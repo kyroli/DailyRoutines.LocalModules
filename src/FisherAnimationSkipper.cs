@@ -1,8 +1,8 @@
 #nullable enable
 
 using System.Runtime.InteropServices;
-using DailyRoutines.Common.Module.Enums;
-using DailyRoutines.Common.Module.Models;
+using DailyRoutines.Module.Enums;
+using DailyRoutines.Module.Models;
 using DailyRoutines.Manager;
 using Dalamud.Hooking;
 using FFXIVClientStructs.FFXIV.Client.System.Resource;

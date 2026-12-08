@@ -1,7 +1,7 @@
 #nullable enable
 
-using DailyRoutines.Common.Module.Enums;
-using DailyRoutines.Common.Module.Models;
+using DailyRoutines.Module.Enums;
+using DailyRoutines.Module.Models;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;

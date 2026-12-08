@@ -2,8 +2,8 @@
 
 using System.Numerics;
 using System.Runtime.InteropServices;
-using DailyRoutines.Common.Module.Enums;
-using DailyRoutines.Common.Module.Models;
+using DailyRoutines.Module.Enums;
+using DailyRoutines.Module.Models;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using FFXIVClientStructs.FFXIV.Client.Game.GoldSaucer;
@@ -88,14 +88,8 @@ public unsafe class GoldSaucerGATEsHelper : ModuleBase
             OnAddonSetup(AddonEvent.PostSetup, null!);
         }
 
-        if (ISigScanner.Instance().TryScanText(FireCachedTargetSig, out var fireCachedTargetAddr))
-        {
-            fireCachedTarget = Marshal.GetDelegateForFunctionPointer<FireCachedTargetDelegate>(fireCachedTargetAddr);
-        }
-        else
-        {
-            DLog.Warning("[GoldSaucerGATEsHelper] Air Force One: FireCachedTarget signature scan failed. Auto-shooting disabled.");
-        }
+        if (FireCachedTargetSig.ScanText() != 0)
+            fireCachedTarget = FireCachedTargetSig.GetDelegate<FireCachedTargetDelegate>();
     }
 
     protected override void Uninit()
@@ -469,9 +463,9 @@ public unsafe class GoldSaucerGATEsHelper : ModuleBase
     private const uint ColourSliceGreen = 0x2600FF00;
     private const uint ColourSliceRed   = 0x660000FF;
 
-    private const int    ShotIntervalMS      = 250;
-    private const int    MaxTargetWalk       = 128;
-    private const string FireCachedTargetSig = "48 8B C4 53 48 81 EC ?? ?? ?? ?? 0F 29 70 ?? 0F 57 C9 0F 29 78 ?? 48 8B D9 F3 0F 10 B9 ?? ?? ?? ?? BA FF FF 00 00";
+    private const           int     ShotIntervalMS      = 250;
+    private const           int     MaxTargetWalk       = 128;
+    private static readonly CompSig FireCachedTargetSig = new("48 8B C4 53 48 81 EC ?? ?? ?? ?? 0F 29 70 ?? 0F 57 C9 0F 29 78 ?? 48 8B D9 F3 0F 10 B9 ?? ?? ?? ?? BA FF FF 00 00");
 
     #endregion
 }

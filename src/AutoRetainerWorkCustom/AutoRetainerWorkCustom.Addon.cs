@@ -3,7 +3,7 @@
 using AddonToolkit.BaseTypes;
 using AddonToolkit.Enums;
 using AddonToolkit.Nodes;
-using DailyRoutines.Common.Info;
+using DailyRoutines.Info;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 
 namespace DailyRoutines.ModulesPublic;
@@ -15,8 +15,6 @@ public unsafe partial class AutoRetainerWorkCustom
         AutoRetainerWorkCustom module
     ) : AttachedAddon("RetainerList")
     {
-        private readonly List<CollapsingHeaderNode> categoryNodes = [];
-
         private FlexLayoutNode? treeListNode;
 
         protected override void OnSetup
@@ -25,8 +23,6 @@ public unsafe partial class AutoRetainerWorkCustom
             Span<AtkValue> atkValues
         )
         {
-            categoryNodes.Clear();
-
             var width = ContentSize.X;
             treeListNode = new()
             {
@@ -48,21 +44,22 @@ public unsafe partial class AutoRetainerWorkCustom
                 }
             };
 
+            var isFirstCategory = true;
             foreach (var worker in module.workers)
             {
                 var categoryNode = worker.CreateOverlayCategory(width);
                 if (categoryNode == null) continue;
 
-                categoryNodes.Add(categoryNode);
+                if (isFirstCategory)
+                {
+                    categoryNode.HeaderNode.IsInitialFocus = true;
+                    isFirstCategory                        = false;
+                }
+
                 treeListNode.AddNode(categoryNode);
 
-                var updateLayout = () =>
-                {
-                    treeListNode.RecalculateLayout();
-                    ApplyControllerNavigation(addon);
-                };
-                categoryNode.OnCollapse   = updateLayout;
-                categoryNode.OnUncollapse = updateLayout;
+                categoryNode.OnCollapse   = treeListNode.RecalculateLayout;
+                categoryNode.OnUncollapse = treeListNode.RecalculateLayout;
             }
 
             var hintTextNode = new TextNode
@@ -80,11 +77,6 @@ public unsafe partial class AutoRetainerWorkCustom
             treeListNode.AttachNode(this);
 
             treeListNode.RecalculateLayout();
-
-            ApplyControllerNavigation(addon);
-
-            if (categoryNodes.Count > 0)
-                addon->FocusNode = categoryNodes[0].HeaderNode.FocusNode.ResNode;
         }
 
         protected override void OnUpdate
@@ -96,50 +88,6 @@ public unsafe partial class AutoRetainerWorkCustom
                 worker.UpdateOverlayActionButton();
 
             base.OnUpdate(addon);
-        }
-
-        private void ApplyControllerNavigation
-        (
-            AtkUnitBase* addon
-        )
-        {
-            if (treeListNode == null) return;
-
-            List<ComponentNode> navigationNodes = [];
-
-            foreach (var categoryNode in categoryNodes)
-            {
-                var headerNode = categoryNode.HeaderNode;
-                navigationNodes.Add(headerNode);
-
-                foreach (var contentNode in categoryNode.GetNodes<ComponentNode>())
-                {
-                    if (categoryNode.IsCollapsed)
-                    {
-                        contentNode.NavIndex = 0;
-                        contentNode.NavUp    = 0;
-                        contentNode.NavDown  = 0;
-
-                        if (addon->FocusNode == contentNode.ResNode || addon->FocusNode == contentNode.FocusNode.ResNode)
-                            addon->FocusNode = headerNode.FocusNode.ResNode;
-                    }
-                    else
-                        navigationNodes.Add(contentNode);
-                }
-            }
-
-            if (navigationNodes.Count == 0) return;
-
-            for (var index = 0; index < navigationNodes.Count; index++)
-            {
-                navigationNodes[index].NavIndex = index + 1;
-                navigationNodes[index].NavUp = index == 0 ?
-                                                   navigationNodes.Count :
-                                                   index;
-                navigationNodes[index].NavDown = index == navigationNodes.Count - 1 ?
-                                                     1 :
-                                                     index + 2;
-            }
         }
     }
 }

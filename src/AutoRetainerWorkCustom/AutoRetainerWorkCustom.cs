@@ -5,9 +5,9 @@ using AddonToolkit.BaseTypes;
 using AddonToolkit.Classes;
 using AddonToolkit.Enums;
 using AddonToolkit.Nodes;
-using DailyRoutines.Common.Module.Abstractions;
-using DailyRoutines.Common.Module.Enums;
-using DailyRoutines.Common.Module.Models;
+using DailyRoutines.Module.Abstractions;
+using DailyRoutines.Module.Enums;
+using DailyRoutines.Module.Models;
 using DailyRoutines.Extensions;
 using DailyRoutines.Internal;
 using DailyRoutines.Manager;
@@ -78,9 +78,10 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
 
         addon ??= new(this)
         {
-            InternalName = "DRAutoRetainerWorkCustom",
-            Title        = Info.Title,
-            Size         = new(260f, 320f)
+            InternalName       = "DRAutoRetainerWorkCustom",
+            Title              = Info.Title,
+            Size               = new(260f, 320f),
+            NavigationWrapMode = NavigationWrapMode.Vertical
         };
 
         ICondition.Instance().ConditionChange    += OnConditionChanged;
@@ -478,12 +479,13 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
         {
             var node = new CheckboxNode
             {
-                IsVisible = true,
-                IsEnabled = true,
-                Size      = new(width, 24f),
-                IsChecked = isChecked,
-                String    = title,
-                OnClick   = onClick
+                IsVisible         = true,
+                IsEnabled         = true,
+                Size              = new(width, 24f),
+                IsChecked         = isChecked,
+                DisableAutoResize = true,
+                String            = title,
+                OnClick           = onClick
             };
 
             if (!string.IsNullOrWhiteSpace(tooltip))
@@ -593,8 +595,6 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
             { new ItemKey(0, false).ToString(), new ItemConfig(0, false) },
             { new ItemKey(0, true).ToString(), new ItemConfig(0,  true) }
         };
-
-        public float MarketItemsWindowFontScale = 0.8f;
 
         public bool SendPriceAdjustProcessMessage = true;
     }
@@ -798,11 +798,11 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
 
             ("AutoRetainerWork-GilsShare-Title", true) => "自动平均雇员金币",
             ("AutoRetainerWork-GilsShare-Title", false) => "Auto Half Gils",
-            ("AutoRetainerWork-GilsShare-PlayerGilFull", true) => "玩家金币已满, 无法进行平分",
+            ("AutoRetainerWork-GilsShare-PlayerGilFull", true) => "持有的金币达到了上限，无法继续平分。",
             ("AutoRetainerWork-GilsShare-PlayerGilFull", false) => "It's unable to half the gils since the gil cap has been reached.",
-            ("AutoRetainerWork-GilsShare-NoNeedToShare", true) => "当前雇员金币无需平分",
+            ("AutoRetainerWork-GilsShare-NoNeedToShare", true) => "当前各雇员持有的金币无需平分。",
             ("AutoRetainerWork-GilsShare-NoNeedToShare", false) => "No need to half the gils.",
-            ("AutoRetainerWork-GilsShare-Complete", true) => "雇员金币平分已完成",
+            ("AutoRetainerWork-GilsShare-Complete", true) => "完成了雇员金币平分。",
             ("AutoRetainerWork-GilsShare-Complete", false) => "Gils held by the retainer has been halved.",
 
             ("AutoRetainerWork-GilsWithdraw-Title", true) => "自动取出雇员金币",
@@ -872,7 +872,7 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
             ("AutoRetainerWork-PriceAdjust-UpshelfCount", false) => "Qty Per Listing",
             ("AutoRetainerWork-PriceAdjust-ObtainBuyingPrice", true) => "获取收购价格",
             ("AutoRetainerWork-PriceAdjust-ObtainBuyingPrice", false) => "Get Price At NPC Vendors",
-            ("AutoRetainerWork-PriceAdjust-OpenUniversalis", true) => "打开 Universalis",
+            ("AutoRetainerWork-PriceAdjust-OpenUniversalis", true) => "在“Universalis”上查看",
             ("AutoRetainerWork-PriceAdjust-OpenUniversalis", false) => "Access Universalis",
 
             _ => key
@@ -932,7 +932,7 @@ public unsafe partial class AutoRetainerWorkCustom : ModuleBase
             (AbortBehavior.收回至雇员, false) => "Retrieve To Retainer",
             (AbortBehavior.收回至背包, true) => "收回至背包",
             (AbortBehavior.收回至背包, false) => "Retrieve To Inventory",
-            (AbortBehavior.出售至系统商店, true) => "出售至系统商店",
+            (AbortBehavior.出售至系统商店, true) => "委托雇员出售物品",
             (AbortBehavior.出售至系统商店, false) => "Sell To NPC Vendor",
             _ => behavior.ToString()
         };
