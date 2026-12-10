@@ -13,7 +13,7 @@ using OmenTools.Interop.Game.Lumina;
 
 namespace DailyRoutines.ModulesPublic;
 
-public unsafe class FisherAnimationSkipper : ModuleBase
+internal unsafe class FisherAnimationSkipper : ModuleBase
 {
     public override ModuleInfo Info { get; } = new()
     {

@@ -13,7 +13,7 @@ using OmenTools.Interop.Game.Lumina;
 
 namespace DailyRoutines.ModulesPublic;
 
-public unsafe class WondrousTailsPredictor : ModuleBase
+internal unsafe class WondrousTailsPredictor : ModuleBase
 {
     public override ModuleInfo Info { get; } = new()
     {

@@ -19,7 +19,7 @@ using AgentWorldTravel = FFXIVClientStructs.Expansion.FFXIV.Client.UI.Agent.Agen
 
 namespace DailyRoutines.ModulesPublic;
 
-public unsafe class WorldTravelGroup : ModuleBase
+internal unsafe class WorldTravelGroup : ModuleBase
 {
     public override ModuleInfo Info { get; } = new()
     {

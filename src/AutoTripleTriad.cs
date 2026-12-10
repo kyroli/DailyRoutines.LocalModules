@@ -7,7 +7,6 @@ using DailyRoutines.Module.Models;
 using DailyRoutines.Extensions;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
-using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Component.GUI;
@@ -20,9 +19,9 @@ using OmenTools.Threading;
 
 namespace DailyRoutines.ModulesPublic;
 
-public unsafe class AutoTripleTriad : ModuleBase
+internal unsafe class AutoTripleTriad : ModuleBase
 {
-    public class Config : ModuleConfig
+    private class Config : ModuleConfig
     {
         public bool EnableTripleTriad = false;
         public bool PlayUntilAllUnownedCardsDrop = false;
@@ -770,10 +769,8 @@ public unsafe class AutoTripleTriad : ModuleBase
         try
         {
             EnsureCardToItemMapInitialized();
-            var inventoryManager = InventoryManager.Instance();
-            if (inventoryManager != null &&
-                cardToItemMap.TryGetValue(cardID, out var itemID) &&
-                inventoryManager->GetInventoryItemCount(itemID) > 0)
+            if (cardToItemMap.TryGetValue(cardID, out var itemID) &&
+                LocalPlayerState.GetItemCount(itemID) > 0)
             {
                 return true;
             }

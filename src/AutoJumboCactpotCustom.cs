@@ -11,7 +11,7 @@ using OmenTools.Interop.Game.AddonEvent;
 
 namespace DailyRoutines.ModulesPublic;
 
-public class AutoJumboCactpotCustom : ModuleBase
+internal class AutoJumboCactpotCustom : ModuleBase
 {
     public override ModuleInfo Info { get; } = new()
     {
@@ -62,6 +62,7 @@ public class AutoJumboCactpotCustom : ModuleBase
     protected override void Uninit()
     {
         IAddonLifecycle.Instance().UnregisterListener(OnAddon);
+        TaskHelper?.Abort();
         sessionRandomNumber = -1;
         lastExecuteTime     = 0;
     }

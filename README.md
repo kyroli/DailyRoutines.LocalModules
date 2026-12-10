@@ -27,20 +27,6 @@
   <img src="images/wt_preview.png" alt="天书连线概率界面效果" width="600" />
 </p>
 
-### 自动雇员作业(改) · `AutoRetainerWorkCustom`
-
-基于官方 `AutoRetainerWork` 修改，新增：
-
-- **跳过对话联动**：与雇员交互期间自动开关“自动跳过对话”。
-- **异常低价保护**：自动改价时跳过跌幅超过阈值的异常最低价。
-
-> [!NOTE]
-> 依赖 DR 模块 `AutoTalkSkip`、`AutoRefreshMarketSearchResult`、`BetterMarketBoard`；启用时请关闭官方原版。
-
-<p align="center">
-  <img src="images/arwc_icon.png" alt="自动雇员作业(改)模块信息" width="600" />
-</p>
-
 ## 金碟游乐场 (Gold Saucer)
 
 ### 九宫幻卡自动化 · `AutoTripleTriad`
@@ -105,6 +91,16 @@
 
 <p align="center">
   <img src="images/fas_icon.png" alt="捕鱼人动画跳过模块信息" width="600" />
+</p>
+
+## 系统 (System)
+
+### 雇员自动跳过对话 · `RetainerAutoTalkSkip`
+
+与雇员召唤铃交互期间临时启用官方 `AutoTalkSkip`，离开后还原。
+
+<p align="center">
+  <img src="images/rats_icon.png" alt="雇员自动跳过对话模块信息" width="600" />
 </p>
 
 ## 使用方法 (Usage)

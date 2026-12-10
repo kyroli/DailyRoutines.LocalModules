@@ -16,7 +16,7 @@ using OmenTools.Interop.Game.Lumina;
 
 namespace DailyRoutines.ModulesPublic;
 
-public unsafe class AutoQuestSay : ModuleBase
+internal unsafe class AutoQuestSay : ModuleBase
 {
     public override ModuleInfo Info { get; } = new()
     {

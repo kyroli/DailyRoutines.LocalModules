@@ -17,7 +17,7 @@ using ObjectKind = Dalamud.Game.ClientState.Objects.Enums.ObjectKind;
 
 namespace DailyRoutines.ModulesPublic;
 
-public unsafe class GoldSaucerGATEsHelper : ModuleBase
+internal unsafe class GoldSaucerGATEsHelper : ModuleBase
 {
     public override ModuleInfo Info { get; } = new()
     {
@@ -83,7 +83,7 @@ public unsafe class GoldSaucerGATEsHelper : ModuleBase
         IAddonLifecycle.Instance().RegisterListener(AddonEvent.PostSetup, "RideShooting", OnAddonSetup);
         IAddonLifecycle.Instance().RegisterListener(AddonEvent.PreFinalize, "RideShooting", OnAddonFinalize);
 
-        if (RideShooting != null && RideShooting->IsAddonAndNodesReady())
+        if (RideShooting->IsAddonAndNodesReady())
         {
             OnAddonSetup(AddonEvent.PostSetup, null!);
         }
@@ -367,7 +367,7 @@ public unsafe class GoldSaucerGATEsHelper : ModuleBase
 
     private void OnFrameworkUpdate(IFramework framework)
     {
-        if (rideShootingAddon == null || !rideShootingAddon->IsAddonAndNodesReady()) return;
+        if (!rideShootingAddon->IsAddonAndNodesReady()) return;
         if (fireCachedTarget == null) return;
 
         var now = Environment.TickCount64;
