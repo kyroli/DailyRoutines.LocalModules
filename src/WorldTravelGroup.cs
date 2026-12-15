@@ -1,7 +1,6 @@
 #nullable enable
 
 using System.Numerics;
-using AddonToolkit.Classes;
 using AddonToolkit.Enums;
 using AddonToolkit.Nodes;
 using AddonToolkit.Styles;
@@ -13,8 +12,9 @@ using Dalamud.Game.Text.SeStringHandling;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using Lumina.Text.ReadOnly;
-using OmenTools.Info.Lumina;
+using OmenTools.Info.Game.Data;
 using OmenTools.Interop.Game.Lumina;
+using OmenTools.Interop.Game.Models;
 using AgentWorldTravel = FFXIVClientStructs.Expansion.FFXIV.Client.UI.Agent.AgentWorldTravel;
 
 namespace DailyRoutines.ModulesPublic;
@@ -54,21 +54,19 @@ internal unsafe class WorldTravelGroup : ModuleBase
     private string[]    cachedDCNames    = [];
     private string[]    cachedWorldNames = [];
 
-    private CustomEventListener? sharedEventListener;
-    private ResNode?          rootContainer;
-    private NineGridNode?     hoverHighlight;
-    private SeparatorNode?    noticeDivider;
-    private ReadOnlySeString  currentWorldTooltip;
-    private ReadOnlySeString  unavailableTooltip;
-    private ReadOnlySeString  homeWorldLabel;
-    private ushort            homeLabelWorldID;
-    private int               hoveredSlotIndex = -1;
-    private ushort            attachedAddonID;
-    private bool              isModified;
+    private ResNode?         rootContainer;
+    private NineGridNode?    hoverHighlight;
+    private SeparatorNode?   noticeDivider;
+    private ReadOnlySeString currentWorldTooltip;
+    private ReadOnlySeString unavailableTooltip;
+    private ReadOnlySeString homeWorldLabel;
+    private ushort           homeLabelWorldID;
+    private int              hoveredSlotIndex = -1;
+    private bool             isModified;
 
     protected override void Init()
     {
-        var dcWorlds   = Sheets.CNDataCenterWorlds;
+        var dcWorlds   = Worlds.CNDataCenterWorlds;
         var worldCount = 0;
 
         cachedDCNames = new string[dcWorlds.Length];
@@ -96,9 +94,7 @@ internal unsafe class WorldTravelGroup : ModuleBase
         }
 
         currentWorldTooltip = ISeStringEvaluator.Instance().EvaluateFromLogMessage(9407);
-        unavailableTooltip  = LuminaWrapper.GetAddonText(12515);
-
-        sharedEventListener = new CustomEventListener(OnNativeEvent);
+        unavailableTooltip  = LuminaWrapper.GetAddonTextSeString(12515);
 
         var lifecycle = IAddonLifecycle.Instance();
         lifecycle.RegisterListener(AddonEvent.PostSetup,           AddonName, OnAddonEvent);
@@ -119,9 +115,6 @@ internal unsafe class WorldTravelGroup : ModuleBase
             FinalizeAddon(addon);
         else
             DisposeCustomNodes();
-
-        sharedEventListener?.Dispose();
-        sharedEventListener = null;
     }
 
     private void OnAddonEvent
@@ -315,18 +308,16 @@ internal unsafe class WorldTravelGroup : ModuleBase
             textNode.AddTextFlags(TextFlags.Ellipsis);
             textNode.AttachNode(rootContainer, NodePosition.AsLastChild);
 
-            var resNode = textNode.ResNode;
-            resNode->NodeFlags |= NodeFlags.Enabled | NodeFlags.HasCollision | NodeFlags.RespondToMouse | NodeFlags.EmitsEvents;
-            if (sharedEventListener != null)
-            {
-                resNode->AtkEventManager.RegisterEvent(AtkEventType.MouseOver,  (uint)i, resNode, &resNode->AtkEventTarget, sharedEventListener, false);
-                resNode->AtkEventManager.RegisterEvent(AtkEventType.MouseOut,   (uint)i, resNode, &resNode->AtkEventTarget, sharedEventListener, false);
-                resNode->AtkEventManager.RegisterEvent(AtkEventType.MouseClick, (uint)i, resNode, &resNode->AtkEventTarget, sharedEventListener, false);
-            }
+            var slotIndex = i;
+            var worldID   = meta.WorldID;
+            textNode.AddNodeFlags(NodeFlags.Enabled);
+            textNode.AddEvent(AtkEventType.MouseOver,  () => OnSlotMouseOver(slotIndex));
+            textNode.AddEvent(AtkEventType.MouseOut,   () => OnSlotMouseOut(slotIndex));
+            textNode.AddEvent(AtkEventType.MouseClick, args => OnSlotClick(worldID, args));
 
             slots[i] = new WorldSlot
             {
-                WorldID       = meta.WorldID,
+                WorldID       = worldID,
                 HighlightPos  = new(colX, rowY),
                 TextNode      = textNode,
                 LastHomeWorld = ushort.MaxValue,
@@ -342,27 +333,17 @@ internal unsafe class WorldTravelGroup : ModuleBase
         };
         noticeDivider.AttachNode(addon, NodePosition.AsLastChild);
 
-        attachedAddonID  = addon->Id;
         hoveredSlotIndex = -1;
         addon->UpdateCollisionNodeList(false);
     }
 
     private void DisposeCustomNodes()
     {
-        if (hoveredSlotIndex >= 0 && attachedAddonID != 0)
-            AtkStage.Instance()->TooltipManager.HideTooltip(attachedAddonID);
+        if (hoveredSlotIndex >= 0 && hoveredSlotIndex < slots.Length)
+            slots[hoveredSlotIndex].TextNode?.HideTooltip();
 
         hoveredSlotIndex = -1;
-        attachedAddonID  = 0;
-
-        for (var i = 0; i < slots.Length; i++)
-        {
-            var resNode = slots[i].TextNode?.ResNode;
-            if (resNode != null && sharedEventListener != null)
-                resNode->AtkEventManager.UnregisterEvent(AtkEventType.UnregisterAll, 0, sharedEventListener, false);
-
-            slots[i] = default;
-        }
+        Array.Clear(slots);
 
         noticeDivider?.Dispose();
         noticeDivider  = null;
@@ -438,7 +419,7 @@ internal unsafe class WorldTravelGroup : ModuleBase
             {
                 reasonKey = ReasonLogMessageMask | entry.LogMessageID;
                 tooltip = slot.LastReasonKey == reasonKey ?
-                              slot.Tooltip :
+                              slot.TextNode.TextTooltip :
                               ISeStringEvaluator.Instance().EvaluateFromLogMessage(entry.LogMessageID);
             }
             else
@@ -450,60 +431,51 @@ internal unsafe class WorldTravelGroup : ModuleBase
             if (slot.LastReasonKey == reasonKey)
                 continue;
 
-            slot.LastReasonKey          = reasonKey;
-            slot.Tooltip                = tooltip;
             var isAvailable             = reasonKey == ReasonAvailable;
+            slot.LastReasonKey          = reasonKey;
+            slot.IsAvailable            = isAvailable;
+            slot.TextNode.TextTooltip   = tooltip;
             slot.TextNode.MultiplyColor = new(isAvailable ? 1f : 0.55f);
             slot.TextNode.Alpha         = isAvailable ? 1f : 0.65f;
+
+            if (hoveredSlotIndex == i && hoverHighlight != null)
+                hoverHighlight.Alpha = isAvailable ? 1f : 0.45f;
         }
     }
 
-    private void HandleSlotEvent
-    (
-        AtkEventType eventType,
-        int          slotIndex,
-        byte         buttonID
-    )
+    private void OnSlotMouseOver(int slotIndex)
     {
+        if ((uint)slotIndex >= slots.Length)
+            return;
+
         ref var slot = ref slots[slotIndex];
-
-        switch (eventType)
+        if (hoverHighlight != null)
         {
-            case AtkEventType.MouseOver:
-                if (hoverHighlight != null)
-                {
-                    hoverHighlight.Position  = slot.HighlightPos;
-                    hoverHighlight.Alpha     = slot.Tooltip.IsEmpty ? 1f : 0.45f;
-                    hoverHighlight.IsVisible = true;
-                }
-
-                hoveredSlotIndex = slotIndex;
-
-                if (!slot.Tooltip.IsEmpty)
-                    AtkStage.Instance()->TooltipManager.ShowTooltip(attachedAddonID, null, slot.Tooltip);
-                else
-                    AtkStage.Instance()->TooltipManager.HideTooltip(attachedAddonID);
-                break;
-
-            case AtkEventType.MouseOut:
-                if (hoveredSlotIndex != slotIndex)
-                    break;
-
-                hoveredSlotIndex = -1;
-                if (hoverHighlight != null)
-                    hoverHighlight.IsVisible = false;
-
-                AtkStage.Instance()->TooltipManager.HideTooltip(attachedAddonID);
-                break;
-
-            case AtkEventType.MouseClick:
-                if (buttonID != 0)
-                    break;
-
-                UIGlobals.PlaySoundEffect(1);
-                OnWorldClick(slot.WorldID);
-                break;
+            hoverHighlight.Position  = slot.HighlightPos;
+            hoverHighlight.Alpha     = slot.IsAvailable ? 1f : 0.45f;
+            hoverHighlight.IsVisible = true;
         }
+
+        hoveredSlotIndex = slotIndex;
+    }
+
+    private void OnSlotMouseOut(int slotIndex)
+    {
+        if (hoveredSlotIndex != slotIndex)
+            return;
+
+        hoveredSlotIndex = -1;
+        if (hoverHighlight != null)
+            hoverHighlight.IsVisible = false;
+    }
+
+    private void OnSlotClick(ushort worldID, AtkEventArgs args)
+    {
+        if (!args.IsLeftClick)
+            return;
+
+        UIGlobals.PlaySoundEffect(1);
+        OnWorldClick(worldID);
     }
 
     private void OnWorldClick(ushort worldID)
@@ -529,30 +501,15 @@ internal unsafe class WorldTravelGroup : ModuleBase
             addon->CallbackNoUpdate(2, 0);
     }
 
-    private void OnNativeEvent
-    (
-        AtkEventListener* thisPtr,
-        AtkEventType      eventType,
-        int               eventParam,
-        AtkEvent*         eventObject,
-        AtkEventData*     data
-    )
-    {
-        if ((uint)eventParam >= slots.Length)
-            return;
-
-        HandleSlotEvent(eventType, eventParam, data != null ? data->MouseData.ButtonId : (byte)0);
-    }
-
     private readonly record struct WorldMeta(ushort WorldID, byte Col, byte Row);
 
     private struct WorldSlot
     {
-        public ushort           WorldID;
-        public Vector2          HighlightPos;
-        public TextNode?        TextNode;
-        public ReadOnlySeString Tooltip;
-        public ushort           LastHomeWorld;
-        public uint             LastReasonKey;
+        public ushort    WorldID;
+        public Vector2   HighlightPos;
+        public TextNode? TextNode;
+        public bool      IsAvailable;
+        public ushort    LastHomeWorld;
+        public uint      LastReasonKey;
     }
 }

@@ -1,6 +1,7 @@
 #nullable enable
 
 using System.Runtime.InteropServices;
+using DailyRoutines.Module;
 using DailyRoutines.Module.Enums;
 using DailyRoutines.Module.Models;
 using DailyRoutines.Manager;
@@ -87,10 +88,10 @@ internal unsafe class FisherAnimationSkipper : ModuleBase
 
     private static void DrawCountPlayersCheckbox(bool isChinese)
     {
-        var module = ModuleManager.Instance().GetModuleByName("AutoCountPlayers");
+        var module = ModuleManager.Instance().GetModuleByName(ModuleIDs.AutoCountPlayers);
         if (module == null) return;
 
-        var isEnabled = ModuleManager.Instance().IsModuleEnabled("AutoCountPlayers") ?? false;
+        var isEnabled = ModuleManager.Instance().IsModuleEnabled(ModuleIDs.AutoCountPlayers) ?? false;
         if (!ImGui.Checkbox(isChinese ? "自动显示周边玩家数量" : "Show Nearby Players Count", ref isEnabled))
             return;
 

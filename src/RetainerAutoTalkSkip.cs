@@ -2,6 +2,7 @@
 
 using System.Diagnostics.CodeAnalysis;
 using DailyRoutines.Manager;
+using DailyRoutines.Module;
 using DailyRoutines.Module.Enums;
 using DailyRoutines.Module.Models;
 using Dalamud.Game.ClientState.Conditions;
@@ -161,8 +162,8 @@ internal class RetainerAutoTalkSkip : ModuleBase
         if (desiredAutoEnable && !ownedByModule)
         {
             var manager = ModuleManager.Instance();
-            module = manager.GetModuleByName(TALK_SKIP_MODULE_NAME);
-            if (module == null || (manager.IsModuleEnabled(TALK_SKIP_MODULE_NAME) ?? false))
+            module = manager.GetModuleByName(ModuleIDs.AutoTalkSkip);
+            if (module == null || (manager.IsModuleEnabled(ModuleIDs.AutoTalkSkip) ?? false))
             {
                 desiredAutoEnable = false;
                 return false;
@@ -178,8 +179,8 @@ internal class RetainerAutoTalkSkip : ModuleBase
             ownedByModule = false;
 
             var manager = ModuleManager.Instance();
-            module = manager.GetModuleByName(TALK_SKIP_MODULE_NAME);
-            if (module == null || !(manager.IsModuleEnabled(TALK_SKIP_MODULE_NAME) ?? false))
+            module = manager.GetModuleByName(ModuleIDs.AutoTalkSkip);
+            if (module == null || !(manager.IsModuleEnabled(ModuleIDs.AutoTalkSkip) ?? false))
                 return false;
 
             shouldLoad = false;
@@ -188,12 +189,6 @@ internal class RetainerAutoTalkSkip : ModuleBase
 
         return false;
     }
-
-    #endregion
-
-    #region 常量
-
-    private const string TALK_SKIP_MODULE_NAME = "AutoTalkSkip";
 
     #endregion
 }

@@ -1,6 +1,7 @@
 #nullable enable
 
 using System.Collections.Frozen;
+using DailyRoutines.Module;
 using DailyRoutines.Module.Abstractions;
 using DailyRoutines.Module.Enums;
 using DailyRoutines.Module.Models;
@@ -15,11 +16,12 @@ internal class AutoJumboCactpotCustom : ModuleBase
 {
     public override ModuleInfo Info { get; } = new()
     {
-        Title       = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ? "自动每周仙人仙彩(改)" : "Auto Jumbo Cactpot (Custom)",
-        Description = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ? "基于官方同名模块修改，自动购买并选择每周仙人仙彩号码。\n※ 增加了“一号多买”模式：首张票随机生成，15 秒内购买的后续票自动沿用该号码。" : "Automatically purchases and selects Jumbo Cactpot numbers.\n※ Added 'Synchronized' mode: the first ticket is random, and purchases within 15 seconds reuse that number.",
-        Category    = ModuleCategory.GoldSaucer,
-        Author      = ["AtmoOmen", "nynpsu"],
-        ReportURL   = "https://github.com/kyroli/DailyRoutines.LocalModules/issues"
+        Title           = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ? "自动每周仙人仙彩(改)" : "Auto Jumbo Cactpot (Custom)",
+        Description     = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ? "基于官方同名模块修改，自动购买并选择每周仙人仙彩号码。\n※ 增加了“一号多买”模式：首张票随机生成，15 秒内购买的后续票自动沿用该号码。" : "Automatically purchases and selects Jumbo Cactpot numbers.\n※ Added 'Synchronized' mode: the first ticket is random, and purchases within 15 seconds reuse that number.",
+        Category        = ModuleCategory.System,
+        Author          = ["AtmoOmen", "nynpsu"],
+        ReportURL       = "https://github.com/kyroli/DailyRoutines.LocalModules/issues",
+        ModulesConflict = [ModuleIDs.AutoJumboCactpot]
     };
 
     public override string ModuleName => nameof(AutoJumboCactpotCustom);

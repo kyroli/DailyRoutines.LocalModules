@@ -3,7 +3,7 @@
 > 个人自用的 DailyRoutines (DR) 本地模块集合，按插件内的原生分类整理。
 > 预编译 `.dll` 位于 `dist/` 目录，源码位于 `src/` 目录。
 
-## 界面 (Interface)
+## 界面与交互 (Interface)
 
 ### “跨界传送”大区分组 · `WorldTravelGroup`
 
@@ -27,7 +27,17 @@
   <img src="images/wt_preview.png" alt="天书连线概率界面效果" width="600" />
 </p>
 
-## 金碟游乐场 (Gold Saucer)
+## 生产与采集 (Craft & Gather)
+
+### 捕鱼人动画跳过 · `FisherAnimationSkipper`
+
+跳过抛竿、提竿、收杆等大部分钓鱼动画；切职捕鱼人时自动显示悬浮开关，切出自动关闭并还原。
+
+<p align="center">
+  <img src="images/fas_icon.png" alt="捕鱼人动画跳过模块信息" width="600" />
+</p>
+
+## 系统与综合 (System)
 
 ### 九宫幻卡自动化 · `AutoTripleTriad`
 
@@ -64,13 +74,11 @@
 基于官方 `AutoJumboCactpot` 修改，新增“一号多买”模式（首张随机生成，15 秒内后续购买沿用同一号码）。
 
 > [!NOTE]
-> 启用时请关闭官方原版。
+> 已声明与官方原版互斥，启用时请关闭官方原版。
 
 <p align="center">
   <img src="images/ajc_icon.png" alt="自动每周仙人仙彩(改)模块信息" width="600" />
 </p>
-
-## 常规 (General)
 
 ### 自动任务说话 · `AutoQuestSay`
 
@@ -82,18 +90,6 @@
 <p align="center">
   <img src="images/aqs_preview.png" alt="自动任务说话聊天框效果" width="600" />
 </p>
-
-## 生产与采集 (Craft & Gather)
-
-### 捕鱼人动画跳过 · `FisherAnimationSkipper`
-
-跳过抛竿、提竿、收杆等大部分钓鱼动画；切职捕鱼人时自动显示悬浮开关，切出自动关闭并还原。
-
-<p align="center">
-  <img src="images/fas_icon.png" alt="捕鱼人动画跳过模块信息" width="600" />
-</p>
-
-## 系统 (System)
 
 ### 雇员自动跳过对话 · `RetainerAutoTalkSkip`
 
