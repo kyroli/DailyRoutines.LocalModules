@@ -1,10 +1,12 @@
 #nullable enable
 
+using System.Collections;
+using System.Collections.Frozen;
 using System.Reflection;
+using DailyRoutines.Extensions;
 using DailyRoutines.Module.Abstractions;
 using DailyRoutines.Module.Enums;
 using DailyRoutines.Module.Models;
-using DailyRoutines.Extensions;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
@@ -21,20 +23,14 @@ namespace DailyRoutines.ModulesPublic;
 
 internal unsafe class AutoTripleTriad : ModuleBase
 {
-    private class Config : ModuleConfig
-    {
-        public bool EnableTripleTriad = false;
-        public bool PlayUntilAllUnownedCardsDrop = false;
-        public bool PlayXTimes = false;
-        public int TimesToPlay = 1;
-        public bool UseRecommendedDeck = true;
-        public int SelectedDeck = 1;
-    }
-
     public override ModuleInfo Info { get; } = new()
     {
-        Title = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ? "九宫幻卡自动化" : "Auto Triple Triad",
-        Description = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ? "自动与 NPC 进行九宫幻卡连续对战。\n支持直到集齐未拥有卡牌后停止、完成指定次数后停止，以及自动读取胜率最高的卡组。\n※ 本模块仅作交互辅助，【必须】配合并加载外部插件 TriadBuddy 才能正常工作。" : "Auto play Triple Triad matches continuously.\nSupports stopping after collecting all cards, reaching target count, and auto recommended deck.\n※ This is only an interaction helper. MUST load external plugin TriadBuddy to work.",
+        Title = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
+                    "九宫幻卡自动化" :
+                    "Auto Triple Triad",
+        Description = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
+                          "自动与 NPC 进行九宫幻卡连续对战。\n支持直到集齐未拥有卡牌后停止、完成指定次数后停止，以及自动读取胜率最高的卡组。\n※ 本模块仅作交互辅助，【必须】配合并加载外部插件 TriadBuddy 才能正常工作。" :
+                          "Auto play Triple Triad matches continuously.\nSupports stopping after collecting all cards, reaching target count, and auto recommended deck.\n※ This is only an interaction helper. MUST load external plugin TriadBuddy to work.",
         Category            = ModuleCategory.System,
         Author              = ["nynpsu"],
         ReportURL           = "https://github.com/kyroli/DailyRoutines.LocalModules/issues",
@@ -43,7 +39,7 @@ internal unsafe class AutoTripleTriad : ModuleBase
             new(
                 "TriadBuddy",
                 () => IDalamudPluginInterface.Instance().IsPluginEnabled("TriadBuddy") ||
-                      AppDomain.CurrentDomain.GetAssemblies().Any(a => a.GetName().Name == "TriadBuddy"),
+                      AppDomain.CurrentDomain.GetAssemblies().Any(static a => a.GetName().Name == "TriadBuddy"),
                 "TriadBuddy"
             )
         ]
@@ -51,101 +47,182 @@ internal unsafe class AutoTripleTriad : ModuleBase
 
     public override string ModuleName => nameof(AutoTripleTriad);
 
-    private Config config = null!;
-    private readonly Throttler<string> throttler = new();
-    private int matchCount = 0;
-    private bool isInMatch = false;
-    private bool isResultShown = false;
-    private bool isReflectionInitialized = false;
-    private static bool isCN = false;
-    private long resultShowTime = 0;
-    private long moveAvailableTime = 0;
-    private bool isCardToItemMapInitialized = false;
+    private static readonly string[] TriadAddonNames =
+    [
+        "TripleTriadRequest",
+        "TripleTriadSelDeck",
+        "TripleTriad",
+        "TripleTriadResult"
+    ];
 
-    private FieldInfo? solverGameStaticField;
-    private FieldInfo? solverPreGameDecksStaticField;
-    private FieldInfo? solverGameCurrentNPCField;
-    private FieldInfo? solverGameLastGameNPCField;
-    private PropertyInfo? solverGameHasErrorsProp;
-    private FieldInfo? solverGameStatusField;
-    private FieldInfo? solverGameHasMoveField;
-    private FieldInfo? solverGameMoveCardIdxField;
-    private FieldInfo? solverGameMoveBoardIdxField;
+    private readonly TriadBuddyBridge    triadBuddy    = new();
+    private readonly Throttler<string>   throttler     = new();
+    private readonly List<DropCardEntry> npcDropsCache = [];
+    private readonly List<ushort>        rewardCardBuf = [];
 
-    private FieldInfo? solverPreGameNPCField;
-    private PropertyInfo? solverPreGameProgressProp;
-    private FieldInfo? solverPreGameBestIDField;
+    private FrozenDictionary<ushort, uint>? cardToItemMap;
+    private Config                          config = null!;
+    private bool    isChinese;
+    private bool    isUpdateRegistered;
+    private bool    isInMatch;
+    private bool    isResultShown;
+    private bool    wasPrepOpen;
+    private bool    wasAnyTriadUIOpen;
+    private bool    isExitingFromCompletion;
+    private int     matchCount;
+    private int     cachedNPCID = -1;
+    private long    resultShowTime;
+    private long    moveAvailableTime;
+    private long    lastPrepCloseTime;
+    private long    lastAnyTriadUIOpenTime;
 
-    private MethodInfo? gameNPCDBGetMethod;
-    private FieldInfo? gameNPCDBMapNPCsField;
+    #region Lifecycle
 
-    private FieldInfo? triadNPCIDField;
-    private FieldInfo? gameNPCInfoRewardCardsField;
+    protected override void Init()
+    {
+        config    = Config.Load(this) ?? new();
+        isChinese = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified;
+        triadBuddy.Reset();
 
-    private bool isTriadUIActive = false;
-    private bool wasPrepOpen = false;
-    private bool wasAnyTriadUIOpen = false;
-    private long lastPrepCloseTime = 0;
-    private long lastAnyTriadUIOpenTime = 0;
-    private int cachedNPCID = -1;
-    private bool isExitingFromCompletion = false;
-    private List<(string Name, ushort CardID)> npcDropsCache = [];
-    private Dictionary<ushort, uint> cardToItemMap = [];
+        // 防止上次异常退出导致运行态自动对战开关残留在配置中
+        if (config.EnableTripleTriad)
+        {
+            config.EnableTripleTriad = false;
+            config.Save(this);
+        }
+
+        IAddonLifecycle.Instance().RegisterListener(AddonEvent.PostSetup, TriadAddonNames, OnTriadPostSetup);
+
+        if (IsAnyTriadUIOpen())
+        {
+            lastAnyTriadUIOpenTime = Environment.TickCount64;
+            SetUpdateActive(true);
+        }
+    }
+
+    protected override void Uninit()
+    {
+        SetUpdateActive(false);
+        IAddonLifecycle.Instance().UnregisterListener(OnTriadPostSetup);
+
+        if (wasAnyTriadUIOpen)
+            ToggleOverlayConfig(false);
+
+        if (config is { EnableTripleTriad: true })
+        {
+            config.EnableTripleTriad = false;
+            config.Save(this);
+        }
+
+        isInMatch               = false;
+        isResultShown           = false;
+        wasPrepOpen             = false;
+        wasAnyTriadUIOpen       = false;
+        isExitingFromCompletion = false;
+        matchCount              = 0;
+        cachedNPCID             = -1;
+        resultShowTime          = 0;
+        moveAvailableTime       = 0;
+        lastPrepCloseTime       = 0;
+        lastAnyTriadUIOpenTime  = 0;
+
+        throttler.Clear();
+        npcDropsCache.Clear();
+        rewardCardBuf.Clear();
+        cardToItemMap = null;
+        triadBuddy.Reset();
+    }
+
+    private void SetUpdateActive(bool active)
+    {
+        if (isUpdateRegistered == active)
+            return;
+
+        if (active)
+            FrameworkManager.Instance().Reg(OnUpdate, UPDATE_THROTTLE_MS);
+        else
+            FrameworkManager.Instance().Unreg(OnUpdate);
+
+        isUpdateRegistered = active;
+    }
+
+    #endregion
+
+    #region UI
 
     protected override void ConfigUI()
     {
         if (config.EnableTripleTriad)
         {
-            if (ImGui.Button(GetLoc("StopAuto")))
+            if (ImGui.Button(isChinese ? "停止自动打牌" : "Stop Auto Play"))
             {
                 config.EnableTripleTriad = false;
                 config.Save(this);
             }
-            
+
             ImGui.Spacing();
-            ImGui.Text($"{GetLoc("Status")}{matchCount}{GetLoc("StatusEnd")}");
+            ImGui.Text(
+                isChinese ?
+                    $"状态：自动打牌中 (已战 {matchCount} 场)" :
+                    $"Status: Auto Playing (Matches played: {matchCount})"
+            );
         }
         else
         {
-            ImGui.Text(GetLoc("Hint"));
+            ImGui.Text(
+                isChinese ?
+                    "提示：请点击游戏原生的【挑战】按钮开始自动对战。" :
+                    "Hint: Please click the in-game [Challenge] button to start auto-farming."
+            );
         }
-        
+
         ImGui.Spacing();
         ImGui.Separator();
         ImGui.Spacing();
-        if (ImGui.Checkbox(GetLoc("StopAllCol"), ref config.PlayUntilAllUnownedCardsDrop))
+
+        if (ImGui.Checkbox(
+                isChinese ? "直到集齐该 NPC 所有未拥有卡牌后停止" : "Stop when all unowned cards from this NPC are collected",
+                ref config.PlayUntilAllUnownedCardsDrop))
         {
-            if (config.PlayUntilAllUnownedCardsDrop) config.PlayXTimes = false;
+            if (config.PlayUntilAllUnownedCardsDrop)
+                config.PlayXTimes = false;
+
             config.Save(this);
         }
-        
-        if (ImGui.Checkbox(GetLoc("PlayX"), ref config.PlayXTimes))
+
+        if (ImGui.Checkbox(isChinese ? "挑战指定次数" : "Play a specific number of times", ref config.PlayXTimes))
         {
-            if (config.PlayXTimes) config.PlayUntilAllUnownedCardsDrop = false;
+            if (config.PlayXTimes)
+                config.PlayUntilAllUnownedCardsDrop = false;
+
             config.Save(this);
         }
-        
+
         if (config.PlayXTimes)
         {
             using (ImRaii.PushIndent())
             {
                 ImGui.SetNextItemWidth(100f * GlobalUIScale);
-                ImGui.InputInt(GetLoc("TargetX"), ref config.TimesToPlay);
+                ImGui.InputInt(isChinese ? "目标挑战次数" : "Target match count", ref config.TimesToPlay);
                 if (ImGui.IsItemDeactivatedAfterEdit())
                 {
-                    if (config.TimesToPlay < 1) config.TimesToPlay = 1;
+                    if (config.TimesToPlay < 1)
+                        config.TimesToPlay = 1;
+
                     config.Save(this);
                 }
             }
         }
 
-        if (ImGui.Checkbox(GetLoc("RecDeck"), ref config.UseRecommendedDeck)) config.Save(this);
+        if (ImGui.Checkbox(isChinese ? "自动选用胜率最高卡组" : "Automatically use recommended deck", ref config.UseRecommendedDeck))
+            config.Save(this);
+
         if (!config.UseRecommendedDeck)
         {
             using (ImRaii.PushIndent())
             {
                 ImGui.SetNextItemWidth(100f * GlobalUIScale);
-                ImGui.InputInt(GetLoc("ManualDeck"), ref config.SelectedDeck);
+                ImGui.InputInt(isChinese ? "手动指定卡组编号 (1-10)" : "Manually select deck number (1-10)", ref config.SelectedDeck);
                 if (ImGui.IsItemDeactivatedAfterEdit())
                 {
                     config.SelectedDeck = Math.Clamp(config.SelectedDeck, 1, 10);
@@ -159,485 +236,316 @@ internal unsafe class AutoTripleTriad : ModuleBase
             ImGui.Spacing();
             ImGui.Separator();
             ImGui.Spacing();
-            ImGui.Text(GetLoc("CardList"));
+            ImGui.Text(isChinese ? "卡牌掉落列表：" : "Card Drop List:");
+
             using (ImRaii.PushIndent())
             {
-                foreach (var drop in npcDropsCache)
+                for (var i = 0; i < npcDropsCache.Count; i++)
                 {
-                    bool isOwned = IsCardOwned(drop.CardID);
-                    string symbol = isOwned ? "[√]" : "[  ]";
+                    var drop   = npcDropsCache[i];
+                    var symbol = IsCardOwned(drop.CardID) ? "[√]" : "[  ]";
                     ImGui.Text($"{symbol} {drop.Name}");
                 }
             }
         }
     }
 
-    protected override void Init()
+    #endregion
+
+    #region Automation Loop
+
+    private void OnTriadPostSetup
+    (
+        AddonEvent type,
+        AddonArgs  args
+    )
     {
-        config = Config.Load(this) ?? new();
-        isReflectionInitialized = false;
-        isCN = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified;
-
-        IFramework.Instance().Update += OnUpdate;
-
-        IAddonLifecycle.Instance().RegisterListener(AddonEvent.PostSetup, "TripleTriadRequest", OnTriadUIChange);
-        IAddonLifecycle.Instance().RegisterListener(AddonEvent.PostSetup, "TripleTriadSelDeck", OnTriadUIChange);
-        IAddonLifecycle.Instance().RegisterListener(AddonEvent.PostSetup, "TripleTriad", OnTriadUIChange);
-        IAddonLifecycle.Instance().RegisterListener(AddonEvent.PostSetup, "TripleTriadResult", OnTriadUIChange);
-
-        IAddonLifecycle.Instance().RegisterListener(AddonEvent.PreFinalize, "TripleTriadRequest", OnTriadUIChange);
-        IAddonLifecycle.Instance().RegisterListener(AddonEvent.PreFinalize, "TripleTriadSelDeck", OnTriadUIChange);
-        IAddonLifecycle.Instance().RegisterListener(AddonEvent.PreFinalize, "TripleTriad", OnTriadUIChange);
-        IAddonLifecycle.Instance().RegisterListener(AddonEvent.PreFinalize, "TripleTriadResult", OnTriadUIChange);
-
-        if (CheckAnyTriadUIOpen())
-        {
-            isTriadUIActive = true;
-        }
+        // PostSetup 阶段窗口尚未显示，先刷新活跃时间戳以覆盖等待 Show 的缓冲期
+        lastAnyTriadUIOpenTime = Environment.TickCount64;
+        SetUpdateActive(true);
     }
 
-    protected override void Uninit()
+    private void OnUpdate(IFramework framework)
     {
-        IFramework.Instance().Update -= OnUpdate;
-        IAddonLifecycle.Instance().UnregisterListener(OnTriadUIChange);
-        
-        isTriadUIActive = false;
-        isInMatch = false;
-        isResultShown = false;
-        matchCount = 0;
-        isReflectionInitialized = false;
-        
-        wasPrepOpen = false;
-        wasAnyTriadUIOpen = false;
-        cachedNPCID = -1;
-        throttler.Clear();
-        isExitingFromCompletion = false;
-        moveAvailableTime = 0;
-        cardToItemMap.Clear();
-        isCardToItemMapInitialized = false;
-
-        if (config.EnableTripleTriad)
-        {
-            config.EnableTripleTriad = false;
-            config.Save(this);
-        }
-
-        solverGameCurrentNPCField = null;
-        solverGameLastGameNPCField = null;
-        solverGameHasErrorsProp = null;
-        solverGameStatusField = null;
-        solverGameHasMoveField = null;
-        solverGameMoveCardIdxField = null;
-        solverGameMoveBoardIdxField = null;
-
-        solverPreGameNPCField = null;
-        solverPreGameProgressProp = null;
-        solverPreGameBestIDField = null;
-
-        gameNPCDBGetMethod = null;
-        gameNPCDBMapNPCsField = null;
-
-        triadNPCIDField = null;
-        gameNPCInfoRewardCardsField = null;
-
-        solverGameStaticField = null;
-        solverPreGameDecksStaticField = null;
-    }
-
-    private bool TryInitializeReflection()
-    {
-        if (isReflectionInitialized) return true;
-
-        try
-        {
-            var assembly = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "TriadBuddy");
-            if (assembly == null) return false;
-
-            var solverUtilsType = assembly.GetType("TriadBuddyPlugin.SolverUtils");
-            if (solverUtilsType == null) return false;
-
-            solverGameStaticField         = solverUtilsType.GetField("solverGame", BindingFlags.Public | BindingFlags.Static);
-            solverPreGameDecksStaticField = solverUtilsType.GetField("solverPreGameDecks", BindingFlags.Public | BindingFlags.Static);
-
-            if (solverGameStaticField == null || solverPreGameDecksStaticField == null) return false;
-
-            var solverGameType         = assembly.GetType("TriadBuddyPlugin.SolverGame");
-            var solverPreGameDecksType = assembly.GetType("TriadBuddyPlugin.SolverPreGameDecks");
-
-            if (solverGameType == null || solverPreGameDecksType == null) return false;
-
-            var gameNPCDBType   = assembly.GetType("TriadBuddyPlugin.GameNpcDB");
-            var gameNPCInfoType = assembly.GetType("TriadBuddyPlugin.GameNpcInfo");
-
-            if (gameNPCDBType == null || gameNPCInfoType == null) return false;
-
-            const BindingFlags instanceFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.IgnoreCase;
-            const BindingFlags staticFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.IgnoreCase;
-
-            solverGameCurrentNPCField = solverGameType.GetField("currentNpc", instanceFlags);
-            solverGameLastGameNPCField = solverGameType.GetField("lastGameNpc", instanceFlags);
-            solverGameHasErrorsProp = solverGameType.GetProperty("HasErrors", instanceFlags);
-            solverGameStatusField = solverGameType.GetField("status", instanceFlags);
-            solverGameHasMoveField = solverGameType.GetField("hasMove", instanceFlags);
-            solverGameMoveCardIdxField = solverGameType.GetField("moveCardIdx", instanceFlags);
-            solverGameMoveBoardIdxField = solverGameType.GetField("moveBoardIdx", instanceFlags);
-
-            solverPreGameNPCField = solverPreGameDecksType.GetField("preGameNpc", instanceFlags);
-            solverPreGameProgressProp = solverPreGameDecksType.GetProperty("preGameProgress", instanceFlags);
-            solverPreGameBestIDField = solverPreGameDecksType.GetField("preGameBestId", instanceFlags);
-
-            gameNPCDBGetMethod = gameNPCDBType.GetMethod("Get", staticFlags);
-            gameNPCDBMapNPCsField = gameNPCDBType.GetField("mapNpcs", instanceFlags);
-
-            var triadNPCType = assembly.GetType("FFTriadBuddy.TriadNpc");
-            if (triadNPCType == null) return false;
-
-            triadNPCIDField = triadNPCType.GetField("Id", instanceFlags);
-            gameNPCInfoRewardCardsField = gameNPCInfoType.GetField("rewardCards", instanceFlags);
-
-            if (solverGameCurrentNPCField == null || solverGameHasErrorsProp == null || solverGameHasMoveField == null ||
-                solverGameMoveCardIdxField == null || solverGameMoveBoardIdxField == null ||
-                solverPreGameNPCField == null || solverPreGameProgressProp == null || solverPreGameBestIDField == null ||
-                gameNPCDBGetMethod == null || gameNPCDBMapNPCsField == null ||
-                triadNPCIDField == null ||
-                gameNPCInfoRewardCardsField == null)
-                return false;
-
-            isReflectionInitialized = true;
-            return true;
-        }
-        catch (Exception ex)
-        {
-            DLog.Warning($"AutoTripleTriad: 反射初始化异常: {ex.Message}");
-            return false;
-        }
-    }
-
-    public void OnUpdate(IFramework framework)
-    {
-        if (!isTriadUIActive && !wasAnyTriadUIOpen) return;
-
         var prepAddon    = Addons.TripleTriadRequest;
         var selDeckAddon = Addons.TripleTriadSelDeck;
         var gameAddon    = Addons.TripleTriad;
         var resultAddon  = Addons.TripleTriadResult;
 
-        bool isPrepOpen = prepAddon != null && prepAddon->IsVisible;
-        bool isSelDeckOpen = selDeckAddon != null && selDeckAddon->IsVisible;
-        bool isGameOpen = gameAddon != null && gameAddon->IsVisible;
-        bool isResultOpen = resultAddon != null && resultAddon->IsVisible;
+        var isPrepOpen       = prepAddon    != null && prepAddon->IsVisible;
+        var isSelDeckOpen    = selDeckAddon != null && selDeckAddon->IsVisible;
+        var isGameOpen       = gameAddon    != null && gameAddon->IsVisible;
+        var isResultOpen     = resultAddon  != null && resultAddon->IsVisible;
+        var isAnyTriadUIOpen = isPrepOpen || isSelDeckOpen || isGameOpen || isResultOpen;
 
-        bool isAnyTriadUIOpen = isPrepOpen || isSelDeckOpen || isGameOpen || isResultOpen;
+        var now = Environment.TickCount64;
 
         if (isAnyTriadUIOpen)
         {
-            lastAnyTriadUIOpenTime = Environment.TickCount64;
+            lastAnyTriadUIOpenTime = now;
             if (!wasAnyTriadUIOpen)
             {
                 ToggleOverlayConfig(true);
                 wasAnyTriadUIOpen = true;
             }
-            
-            if (isPrepOpen && throttler.Throttle("NPCCheck", 500))
+
+            if (isPrepOpen && throttler.Throttle("NPCCheck", NPC_CHECK_INTERVAL_MS))
                 UpdateNPCDropsCacheIfChanged();
         }
-        else
+        else if (now - lastAnyTriadUIOpenTime > UI_IDLE_GRACE_MS)
         {
-            if (wasAnyTriadUIOpen && Environment.TickCount64 - lastAnyTriadUIOpenTime > 3000)
+            if (wasAnyTriadUIOpen)
             {
                 npcDropsCache.Clear();
                 cachedNPCID = -1;
                 ToggleOverlayConfig(false);
                 wasAnyTriadUIOpen = false;
-                isTriadUIActive = false;
-                
-                if (config.EnableTripleTriad)
-                {
-                    config.EnableTripleTriad = false;
-                    config.Save(this);
-                }
             }
+
+            if (config.EnableTripleTriad)
+            {
+                config.EnableTripleTriad = false;
+                config.Save(this);
+            }
+
+            isInMatch               = false;
+            isResultShown           = false;
+            wasPrepOpen             = false;
+            isExitingFromCompletion = false;
+            moveAvailableTime       = 0;
+            lastPrepCloseTime       = 0;
+
+            SetUpdateActive(false);
+            return;
         }
 
         if (wasPrepOpen && !isPrepOpen)
-        {
-            lastPrepCloseTime = Environment.TickCount64;
-        }
+            lastPrepCloseTime = now;
+
         wasPrepOpen = isPrepOpen;
 
-        if (Environment.TickCount64 - lastPrepCloseTime < 3000 && isSelDeckOpen && !config.EnableTripleTriad)
+        if (lastPrepCloseTime > 0 && now - lastPrepCloseTime < UI_IDLE_GRACE_MS && isSelDeckOpen && !config.EnableTripleTriad)
         {
-            if (TryInitializeReflection())
+            if (triadBuddy.TryInitialize())
             {
                 config.EnableTripleTriad = true;
-                matchCount = 0;
+                matchCount               = 0;
                 config.Save(this);
             }
+
             lastPrepCloseTime = 0;
         }
 
-        if (isExitingFromCompletion)
+        if (isExitingFromCompletion && isPrepOpen && throttler.Throttle("ExitPrep", EXIT_PREP_THROTTLE_MS))
         {
-            if (isPrepOpen && throttler.Throttle("ExitPrep", 500))
-            {
-                prepAddon->Callback(-1);
-                isExitingFromCompletion = false;
-            }
+            prepAddon->Callback(-1);
+            isExitingFromCompletion = false;
         }
 
-        if (!config.EnableTripleTriad) return;
+        if (!config.EnableTripleTriad || GameState.IsInPVPArea)
+            return;
 
-        if (GameState.IsInPVPArea) return;
+        isInMatch = isGameOpen;
 
-        UpdateGameState();
-        
-        if (config.EnableTripleTriad)
+        if (isInMatch)
         {
-            if (isInMatch)
-            {
-                ProcessAutoPlay();
-            }
-            else
-            {
-                ProcessSelectString();
-                ProcessRequest();
-                ProcessSelDeck();
-            }
-
-            ProcessTripleTriadResult();
+            ProcessAutoPlay();
         }
-    }
-
-    private void OnTriadUIChange(AddonEvent type, AddonArgs args)
-    {
-        isTriadUIActive = type switch
+        else
         {
-            AddonEvent.PostSetup => true,
-            AddonEvent.PreFinalize => CheckAnyTriadUIOpen(args.Addon.Address),
-            _ => isTriadUIActive
-        };
+            ProcessSelectString();
+            ProcessRequest();
+            ProcessSelDeck();
+        }
+
+        ProcessTripleTriadResult();
     }
 
-    private bool CheckAnyTriadUIOpen(nint excludingAddress = 0)
+    private static bool IsAnyTriadUIOpen()
     {
         var prepAddon    = Addons.TripleTriadRequest;
         var selDeckAddon = Addons.TripleTriadSelDeck;
         var gameAddon    = Addons.TripleTriad;
         var resultAddon  = Addons.TripleTriadResult;
 
-        return (prepAddon    != null && (nint)prepAddon    != excludingAddress && prepAddon->IsVisible)    ||
-               (selDeckAddon != null && (nint)selDeckAddon != excludingAddress && selDeckAddon->IsVisible) ||
-               (gameAddon    != null && (nint)gameAddon    != excludingAddress && gameAddon->IsVisible)    ||
-               (resultAddon  != null && (nint)resultAddon  != excludingAddress && resultAddon->IsVisible);
+        return (prepAddon    != null && prepAddon->IsVisible)    ||
+               (selDeckAddon != null && selDeckAddon->IsVisible) ||
+               (gameAddon    != null && gameAddon->IsVisible)    ||
+               (resultAddon  != null && resultAddon->IsVisible);
     }
 
     private void ProcessSelectString()
     {
         var addon = Addons.SelectString;
-        if (addon->IsAddonAndNodesReady())
-        {
-            if (!throttler.Throttle("SelectString", 1000)) return;
-            
-            if (config.PlayXTimes && matchCount >= config.TimesToPlay)
-            {
-                config.EnableTripleTriad = false;
-                config.Save(this);
-                IChatGui.Instance().Print(GetLoc("DoneCount"));
+        if (!addon->IsAddonAndNodesReady() || !throttler.Throttle("SelectString", ACTION_THROTTLE_MS))
+            return;
 
-                var selectString = (AddonSelectString*)addon;
-                var exitIndex    = selectString->PopupMenu.PopupMenu.EntryCount - 1;
-                if (exitIndex >= 0)
-                    AddonSelectStringEvent.Select(exitIndex);
-                return;
-            }
-            
-            AddonSelectStringEvent.Select(0);
+        if (config.PlayXTimes && matchCount >= config.TimesToPlay)
+        {
+            config.EnableTripleTriad = false;
+            config.Save(this);
+            IChatGui.Instance().Print(
+                isChinese ?
+                    "已完成设定的游玩次数，自动停止九宫幻卡自动对战。" :
+                    "Target match count reached, auto play stopped."
+            );
+
+            var selectString = (AddonSelectString*)addon;
+            var exitIndex    = selectString->PopupMenu.PopupMenu.EntryCount - 1;
+            if (exitIndex >= 0)
+                AddonSelectStringEvent.Select(exitIndex);
+
+            return;
         }
+
+        AddonSelectStringEvent.Select(0);
     }
 
     private void ProcessTripleTriadResult()
     {
         var addonResult = Addons.TripleTriadResult;
-        if (addonResult->IsAddonAndNodesReady())
+        if (!addonResult->IsAddonAndNodesReady())
         {
-            if (!isResultShown)
+            isResultShown = false;
+            return;
+        }
+
+        var now = Environment.TickCount64;
+        if (!isResultShown)
+        {
+            isResultShown  = true;
+            resultShowTime = now;
+            if (config.EnableTripleTriad)
+                matchCount++;
+        }
+
+        if (now - resultShowTime < RESULT_ANIMATION_WAIT_MS || !throttler.Throttle("ResultAction", ACTION_THROTTLE_MS))
+            return;
+
+        var shouldStop = false;
+
+        if (config.PlayUntilAllUnownedCardsDrop && triadBuddy.TryInitialize())
+        {
+            try
             {
-                isResultShown = true;
-                resultShowTime = Environment.TickCount64;
-                if (config.EnableTripleTriad) matchCount++;
-            }
-
-            // 等待结算动画播放完毕 (1800ms)
-            if (Environment.TickCount64 - resultShowTime < 1800) return; 
-            
-            if (!throttler.Throttle("ResultAction", 1000)) return;
-
-            bool shouldStop = false;
-
-            if (config.PlayUntilAllUnownedCardsDrop)
-            {
-                try
+                var npcID = triadBuddy.TryGetCurrentOrLastNPCID(out var resolvedID) ? resolvedID : cachedNPCID;
+                if (npcID >= 0 && triadBuddy.TryGetNPCRewardCards(npcID, rewardCardBuf) && rewardCardBuf.Count > 0)
                 {
-                    var externalSolverGame = solverGameStaticField?.GetValue(null);
-                    if (externalSolverGame != null)
+                    var allCardsOwned = true;
+                    for (var i = 0; i < rewardCardBuf.Count; i++)
                     {
-                        var targetNPC = solverGameCurrentNPCField!.GetValue(externalSolverGame) ??
-                                        solverGameLastGameNPCField?.GetValue(externalSolverGame);
-                        var NPCID = targetNPC != null
-                            ? triadNPCIDField!.GetValue(targetNPC) as int? ?? -1
-                            : cachedNPCID;
-                        if (NPCID >= 0)
+                        if (!IsCardOwned(rewardCardBuf[i]))
                         {
-                            object npcDBInstance = gameNPCDBGetMethod!.Invoke(null, null)!;
-                            if (npcDBInstance == null) return;
-                            object mapNPCs = gameNPCDBMapNPCsField!.GetValue(npcDBInstance)!;
-                            if (mapNPCs == null) return;
-                            
-                            if (mapNPCs is System.Collections.IDictionary dict)
-                            {
-                                if (dict.Contains(NPCID))
-                                {
-                                    object? npcInfo = dict[NPCID];
-                                    if (npcInfo == null) return;
-
-                                    var rewardCards = (System.Collections.IEnumerable)gameNPCInfoRewardCardsField!.GetValue(npcInfo)!;
-                                    if (rewardCards == null) return;
-                                    
-                                    bool allCardsOwned = true;
-                                    foreach (int cardID in rewardCards)
-                                    {
-                                        if (!IsCardOwned((ushort)cardID))
-                                        {
-                                            allCardsOwned = false;
-                                            break;
-                                        }
-                                    }
-                                    
-                                    if (allCardsOwned)
-                                    {
-                                        IChatGui.Instance().Print(GetLoc("DoneCol"));
-                                        shouldStop = true;
-                                    }
-                                }
-                            }
+                            allCardsOwned = false;
+                            break;
                         }
                     }
-                }
-                catch (Exception ex)
-                {
-                    IChatGui.Instance().PrintError($"{GetLoc("ErrCheck")}{ex.Message}");
-                    DLog.Error("AutoTripleTriad: 检查全收集状态失败", ex);
-                }
-            }
-            else if (config.PlayXTimes && matchCount >= config.TimesToPlay)
-            {
-                IChatGui.Instance().Print(GetLoc("DoneCount"));
-                shouldStop = true;
-            }
 
-            if (shouldStop)
-            {
-                config.EnableTripleTriad = false;
-                isExitingFromCompletion = true;
-                config.Save(this);
-                addonResult->Callback(0, 0U);
-                addonResult->Close(true);
+                    if (allCardsOwned)
+                    {
+                        IChatGui.Instance().Print(
+                            isChinese ?
+                                "该 NPC 的所有卡牌已集齐，自动停止九宫幻卡自动对战。" :
+                                "All unowned cards from this NPC collected, auto play stopped."
+                        );
+                        shouldStop = true;
+                    }
+                }
             }
-            else
+            catch (Exception ex)
             {
-                addonResult->Callback(0, 1U);
+                IChatGui.Instance().PrintError(isChinese ? $"检查全收集状态失败: {ex.Message}" : $"Failed to check collection status: {ex.Message}");
+                DLog.Error("AutoTripleTriad: 检查全收集状态失败", ex);
             }
+        }
+        else if (config.PlayXTimes && matchCount >= config.TimesToPlay)
+        {
+            IChatGui.Instance().Print(
+                isChinese ?
+                    "已完成设定的游玩次数，自动停止九宫幻卡自动对战。" :
+                    "Target match count reached, auto play stopped."
+            );
+            shouldStop = true;
+        }
+
+        if (shouldStop)
+        {
+            config.EnableTripleTriad = false;
+            isExitingFromCompletion  = true;
+            config.Save(this);
+            addonResult->Callback(0, 0u);
+            addonResult->Close(true);
         }
         else
         {
-            isResultShown = false;
+            addonResult->Callback(0, 1u);
         }
     }
 
     private void UpdateNPCDropsCacheIfChanged()
     {
-        if (solverPreGameNPCField == null)
-        {
-            if (!TryInitializeReflection()) return;
-        }
+        if (!triadBuddy.TryInitialize())
+            return;
+
         try
         {
-            var externalSolverPreGameDecks = solverPreGameDecksStaticField?.GetValue(null);
-            if (externalSolverPreGameDecks == null) return;
-            
-            object? currentNPC = solverPreGameNPCField!.GetValue(externalSolverPreGameDecks);
-            if (currentNPC != null)
+            if (!triadBuddy.TryGetPreGameNPCID(out var npcID))
+                return;
+
+            if (npcID == cachedNPCID)
+                return;
+
+            npcDropsCache.Clear();
+            cachedNPCID = npcID;
+
+            if (!triadBuddy.TryGetNPCRewardCards(npcID, rewardCardBuf))
+                return;
+
+            for (var i = 0; i < rewardCardBuf.Count; i++)
             {
-                var idVal = triadNPCIDField!.GetValue(currentNPC);
-                if (idVal == null) return;
-                int NPCID = (int)idVal;
-                
-                if (NPCID == cachedNPCID) return;
-                
-                npcDropsCache.Clear();
-                cachedNPCID = NPCID;
-                
-                object npcDBInstance = gameNPCDBGetMethod!.Invoke(null, null)!;
-                if (npcDBInstance == null) return;
-                object mapNPCs = gameNPCDBMapNPCsField!.GetValue(npcDBInstance)!;
-                if (mapNPCs == null) return;
-                
-                if (mapNPCs is System.Collections.IDictionary dict)
+                var cardID   = rewardCardBuf[i];
+                var cardName = $"Card #{cardID}";
+                if (LuminaGetter.TryGetRow<TripleTriadCard>(cardID, out var row))
                 {
-                    if (dict.Contains(NPCID))
-                    {
-                        object? npcInfo = dict[NPCID];
-                        if (npcInfo == null) return;
-                        var rewardCards = (System.Collections.IEnumerable)gameNPCInfoRewardCardsField!.GetValue(npcInfo)!;
-                        if (rewardCards == null) return;
-                        
-                        foreach (int cardID in rewardCards)
-                        {
-                            string cardName = $"Card #{cardID}";
-                            if (LuminaGetter.TryGetRow<TripleTriadCard>((uint)cardID, out var row))
-                            {
-                                var tempName = row.Name.ToString();
-                                if (!string.IsNullOrEmpty(tempName)) cardName = tempName;
-                            }
-                            
-                            npcDropsCache.Add((cardName, (ushort)cardID));
-                        }
-                    }
+                    var tempName = row.Name.ToString();
+                    if (!string.IsNullOrEmpty(tempName))
+                        cardName = tempName;
                 }
+
+                npcDropsCache.Add(new(cardName, cardID));
             }
         }
         catch (Exception ex)
         {
-            IChatGui.Instance().PrintError($"{GetLoc("ErrDrop")}{ex.Message}");
+            IChatGui.Instance().PrintError(isChinese ? $"获取NPC卡牌掉落失败: {ex.Message}" : $"Failed to get NPC card drops: {ex.Message}");
             DLog.Error("AutoTripleTriad: 获取NPC卡牌掉落失败", ex);
         }
     }
 
-    private void UpdateGameState()
-    {
-        var addonGame = Addons.TripleTriad;
-        isInMatch = addonGame != null && addonGame->IsVisible;
-    }
-
     private void ProcessAutoPlay()
     {
-        var externalSolverGame = solverGameStaticField?.GetValue(null);
-        if (externalSolverGame == null) return;
+        if (!triadBuddy.TryInitialize())
+            return;
 
         try
         {
-            var hasErrors = (bool)solverGameHasErrorsProp!.GetValue(externalSolverGame)!;
+            if (!triadBuddy.TryReadSolverMove(out var hasErrors, out var status, out var hasMove, out var move, out var pos))
+                return;
+
             if (hasErrors)
             {
-                if (throttler.Throttle("ErrorLog", 5000))
+                if (throttler.Throttle("ErrorLog", ERROR_LOG_THROTTLE_MS))
                 {
-                    var status = solverGameStatusField?.GetValue(externalSolverGame);
-                    IChatGui.Instance().Print($"{GetLoc("ErrBlock")}{status}");
+                    IChatGui.Instance().Print(
+                        isChinese ?
+                            $"九宫幻卡出牌受阻，外部解析器反馈状态: {status}" :
+                            $"Auto play blocked, external solver status: {status}"
+                    );
                 }
+
                 return;
             }
 
-            var hasMove = (bool)solverGameHasMoveField!.GetValue(externalSolverGame)!;
             if (!hasMove)
             {
                 moveAvailableTime = 0;
@@ -645,24 +553,25 @@ internal unsafe class AutoTripleTriad : ModuleBase
             }
 
             var addon = (AddonTripleTriad*)Addons.TripleTriad;
-            if (addon == null) return;
+            if (addon == null)
+                return;
 
-            // 仅在我方可落子时出牌, 避开 Waiting 与对手回合
+            // AtkValues[23] == 1 表示我方回合，仅在可落子状态出牌
             var turnState = addon->TurnState;
             var unit      = &addon->AtkUnitBase;
             var canAct = turnState == TurnState.MaskedMove ||
                          (turnState == TurnState.NormalMove &&
-                          unit->AtkValuesCount > PlayerTurnAtkValueIndex &&
-                          unit->AtkValues[PlayerTurnAtkValueIndex] is { Type: AtkValueType.Int, Int: 1 });
-            if (!canAct) return;
+                          unit->AtkValuesCount > PLAYER_TURN_ATK_VALUE_INDEX &&
+                          unit->AtkValues[PLAYER_TURN_ATK_VALUE_INDEX] is { Type: AtkValueType.Int, Int: 1 });
+            if (!canAct)
+                return;
 
-            // 解析器给出可行棋后先等一小段, 避免在棋子高亮/翻面动画期间抢先落子
+            // 短暂等待高亮与翻面动画后再落子
             var now = Environment.TickCount64;
-            if (moveAvailableTime == 0) moveAvailableTime = now;
-            if (now - moveAvailableTime < MovePlacementGraceMS) return;
-
-            var move = (int)solverGameMoveCardIdxField!.GetValue(externalSolverGame)!;
-            var pos  = (int)solverGameMoveBoardIdxField!.GetValue(externalSolverGame)!;
+            if (moveAvailableTime == 0)
+                moveAvailableTime = now;
+            if (now - moveAvailableTime < MOVE_PLACEMENT_GRACE_MS)
+                return;
 
             addon->AtkUnitBase.Callback(14, (uint)pos + ((uint)move << 16));
             addon->AtkUnitBase.Update(0);
@@ -671,7 +580,7 @@ internal unsafe class AutoTripleTriad : ModuleBase
         }
         catch (Exception ex)
         {
-            IChatGui.Instance().PrintError($"{GetLoc("ErrInvoke")}{ex.Message}");
+            IChatGui.Instance().PrintError(isChinese ? $"自动出牌反射调用失败: {ex.Message}" : $"Failed to invoke external solver: {ex.Message}");
             DLog.Error("AutoTripleTriad: 自动出牌反射调用失败", ex);
             config.EnableTripleTriad = false;
             config.Save(this);
@@ -681,85 +590,55 @@ internal unsafe class AutoTripleTriad : ModuleBase
     private void ProcessRequest()
     {
         var addon = Addons.TripleTriadRequest;
-        if (addon->IsAddonAndNodesReady())
-        {
-            if (!throttler.Throttle("RequestChallenge", 1000)) return;
-            
+        if (addon->IsAddonAndNodesReady() && throttler.Throttle("RequestChallenge", ACTION_THROTTLE_MS))
             addon->Callback(0);
-        }
     }
 
     private void ProcessSelDeck()
     {
         var addon = Addons.TripleTriadSelDeck;
-        if (addon->IsAddonAndNodesReady())
+        if (!addon->IsAddonAndNodesReady() || !throttler.Throttle("SelDeck", ACTION_THROTTLE_MS))
+            return;
+
+        var targetDeck = config.SelectedDeck - 1;
+
+        if (config.UseRecommendedDeck && triadBuddy.TryInitialize())
         {
-            if (!throttler.Throttle("SelDeck", 1000)) return;
-
-            int targetDeck = config.SelectedDeck - 1;
-            
-            var externalSolverPreGameDecks = solverPreGameDecksStaticField?.GetValue(null);
-            if (config.UseRecommendedDeck && externalSolverPreGameDecks != null)
+            try
             {
-                try
+                if (triadBuddy.TryReadRecommendedDeck(out var isReady, out var bestID))
                 {
-                    var progress = (float)solverPreGameProgressProp!.GetValue(externalSolverPreGameDecks)!;
-                    if (progress < 1.0f) return;
+                    if (!isReady)
+                        return;
 
-                    var bestID = (int)solverPreGameBestIDField!.GetValue(externalSolverPreGameDecks)!;
                     if (bestID != -1)
-                    {
                         targetDeck = bestID;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    IChatGui.Instance().PrintError($"{GetLoc("ErrRec")}{ex.Message}");
-                    DLog.Error("AutoTripleTriad: 读取推荐卡组失败", ex);
                 }
             }
-            
-            addon->Callback((int)targetDeck);
+            catch (Exception ex)
+            {
+                IChatGui.Instance().PrintError(isChinese ? $"读取推荐卡组失败: {ex.Message}" : $"Failed to read recommended deck: {ex.Message}");
+                DLog.Error("AutoTripleTriad: 读取推荐卡组失败", ex);
+            }
         }
+
+        addon->Callback(targetDeck);
     }
 
-    private static string GetLoc(string key)
-    {
-        var IsCN = isCN;
-        return key switch
-        {
-            "StopAuto" => IsCN ? "停止自动打牌" : "Stop Auto Play",
-            "Status" => IsCN ? "状态：自动打牌中 (已战 " : "Status: Auto Playing (Matches played: ",
-            "StatusEnd" => IsCN ? " 场)" : ")",
-            "Hint" => IsCN ? "提示：请点击游戏原生的【挑战】按钮开始自动对战。" : "Hint: Please click the in-game [Challenge] button to start auto-farming.",
-            "StopAllCol" => IsCN ? "直到集齐该 NPC 所有未拥有卡牌后停止" : "Stop when all unowned cards from this NPC are collected",
-            "PlayX" => IsCN ? "挑战指定次数" : "Play a specific number of times",
-            "TargetX" => IsCN ? "目标挑战次数" : "Target match count",
-            "RecDeck" => IsCN ? "自动选用胜率最高卡组" : "Automatically use recommended deck",
-            "ManualDeck" => IsCN ? "手动指定卡组编号 (1-10)" : "Manually select deck number (1-10)",
-            "CardList" => IsCN ? "卡牌掉落列表：" : "Card Drop List:",
-            "DoneCount" => IsCN ? "已完成设定的游玩次数，自动停止九宫幻卡自动对战。" : "Target match count reached, auto play stopped.",
-            "DoneCol" => IsCN ? "该 NPC 的所有卡牌已集齐，自动停止九宫幻卡自动对战。" : "All unowned cards from this NPC collected, auto play stopped.",
-            "ErrCheck" => IsCN ? "检查全收集状态失败: " : "Failed to check collection status: ",
-            "ErrDrop" => IsCN ? "获取NPC卡牌掉落失败: " : "Failed to get NPC card drops: ",
-            "ErrBlock" => IsCN ? "九宫幻卡出牌受阻，外部解析器反馈状态: " : "Auto play blocked, external solver status: ",
-            "ErrInvoke" => IsCN ? "自动出牌反射调用失败: " : "Failed to invoke external solver: ",
-            "ErrRec" => IsCN ? "读取推荐卡组失败: " : "Failed to read recommended deck: ",
-            _ => key
-        };
-    }
+    #endregion
+
+    #region Card Ownership & Helpers
 
     private bool IsCardOwned(ushort cardID)
     {
-        if (cardID == 0) return false;
+        if (cardID == 0)
+            return false;
 
         try
         {
             var uiState = UIState.Instance();
             if (uiState != null && uiState->IsTripleTriadCardUnlocked(cardID))
-            {
                 return true;
-            }
         }
         catch (Exception ex)
         {
@@ -768,12 +647,9 @@ internal unsafe class AutoTripleTriad : ModuleBase
 
         try
         {
-            EnsureCardToItemMapInitialized();
-            if (cardToItemMap.TryGetValue(cardID, out var itemID) &&
-                LocalPlayerState.GetItemCount(itemID) > 0)
-            {
+            var map = GetOrBuildCardToItemMap();
+            if (map.TryGetValue(cardID, out var itemID) && LocalPlayerState.GetItemCount(itemID) > 0)
                 return true;
-            }
         }
         catch (Exception ex)
         {
@@ -783,48 +659,328 @@ internal unsafe class AutoTripleTriad : ModuleBase
         return false;
     }
 
-    private void EnsureCardToItemMapInitialized()
+    private FrozenDictionary<ushort, uint> GetOrBuildCardToItemMap()
     {
-        if (isCardToItemMapInitialized) return;
+        if (cardToItemMap != null)
+            return cardToItemMap;
 
-        cardToItemMap.Clear();
+        var itemSheet = LuminaGetter.Get<Item>();
+        if (itemSheet == null)
+            return FrozenDictionary<ushort, uint>.Empty;
 
-        try
+        var map = new Dictionary<ushort, uint>(512);
+        foreach (var itemRow in itemSheet)
         {
-            var itemSheet = LuminaGetter.Get<Item>();
-            if (itemSheet == null) return;
+            if (itemRow.ItemUICategory.RowId != TRIPLE_TRIAD_CARD_UI_CATEGORY)
+                continue;
 
-            foreach (var itemRow in itemSheet)
-            {
-                try
-                {
-                    if (itemRow.ItemUICategory.RowId == 86)
-                    {
-                        var cardID = (ushort)itemRow.AdditionalData.RowId;
-                        if (cardID > 0)
-                        {
-                            cardToItemMap[cardID] = itemRow.RowId;
-                        }
-                    }
-                }
-                catch
-                {
-                    // 忽略单个非卡牌物品的解析异常
-                }
-            }
-            isCardToItemMapInitialized = true;
-            DLog.Debug($"AutoTripleTriad: 卡牌物品映射初始化完成，加载 {cardToItemMap.Count} 项");
+            var cardRowID = itemRow.AdditionalData.RowId;
+            if (cardRowID is > 0 and <= ushort.MaxValue)
+                map[(ushort)cardRowID] = itemRow.RowId;
         }
-        catch (Exception ex)
+
+        var frozen = map.ToFrozenDictionary();
+        if (frozen.Count > 0)
+            cardToItemMap = frozen;
+
+        DLog.Debug($"AutoTripleTriad: 卡牌物品映射初始化完成，加载 {frozen.Count} 项");
+        return frozen;
+    }
+
+    #endregion
+
+    #region TriadBuddy Reflection Bridge
+
+    private sealed class TriadBuddyBridge
+    {
+        private const BindingFlags INSTANCE_FLAGS = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.IgnoreCase;
+        private const BindingFlags STATIC_FLAGS   = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static   | BindingFlags.IgnoreCase;
+
+        private bool isInitialized;
+
+        private FieldInfo?    solverGameStaticField;
+        private FieldInfo?    solverPreGameDecksStaticField;
+        private FieldInfo?    solverGameCurrentNPCField;
+        private FieldInfo?    solverGameLastGameNPCField;
+        private PropertyInfo? solverGameHasErrorsProp;
+        private FieldInfo?    solverGameStatusField;
+        private FieldInfo?    solverGameHasMoveField;
+        private FieldInfo?    solverGameMoveCardIdxField;
+        private FieldInfo?    solverGameMoveBoardIdxField;
+        private FieldInfo?    solverPreGameNPCField;
+        private PropertyInfo? solverPreGameProgressProp;
+        private FieldInfo?    solverPreGameBestIDField;
+        private MethodInfo?   gameNPCDBGetMethod;
+        private FieldInfo?    gameNPCDBMapNPCsField;
+        private FieldInfo?    triadNPCIDField;
+        private FieldInfo?    gameNPCInfoRewardCardsField;
+
+        public void Reset()
         {
-            DLog.Error("AutoTripleTriad: 初始化卡牌物品映射失败", ex);
+            isInitialized                 = false;
+            solverGameStaticField         = null;
+            solverPreGameDecksStaticField = null;
+            solverGameCurrentNPCField     = null;
+            solverGameLastGameNPCField    = null;
+            solverGameHasErrorsProp       = null;
+            solverGameStatusField         = null;
+            solverGameHasMoveField        = null;
+            solverGameMoveCardIdxField    = null;
+            solverGameMoveBoardIdxField   = null;
+            solverPreGameNPCField         = null;
+            solverPreGameProgressProp     = null;
+            solverPreGameBestIDField      = null;
+            gameNPCDBGetMethod            = null;
+            gameNPCDBMapNPCsField         = null;
+            triadNPCIDField               = null;
+            gameNPCInfoRewardCardsField   = null;
+        }
+
+        public bool TryInitialize()
+        {
+            if (isInitialized)
+                return true;
+
+            try
+            {
+                var assembly = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(static a => a.GetName().Name == "TriadBuddy");
+                if (assembly == null)
+                    return false;
+
+                var solverUtilsType        = assembly.GetType("TriadBuddyPlugin.SolverUtils");
+                var solverGameType         = assembly.GetType("TriadBuddyPlugin.SolverGame");
+                var solverPreGameDecksType = assembly.GetType("TriadBuddyPlugin.SolverPreGameDecks");
+                var gameNPCDBType          = assembly.GetType("TriadBuddyPlugin.GameNpcDB");
+                var gameNPCInfoType        = assembly.GetType("TriadBuddyPlugin.GameNpcInfo");
+                var triadNPCType           = assembly.GetType("FFTriadBuddy.TriadNpc");
+
+                if (solverUtilsType        == null ||
+                    solverGameType         == null ||
+                    solverPreGameDecksType == null ||
+                    gameNPCDBType          == null ||
+                    gameNPCInfoType        == null ||
+                    triadNPCType           == null)
+                {
+                    return false;
+                }
+
+                solverGameStaticField         = solverUtilsType.GetField("solverGame", BindingFlags.Public | BindingFlags.Static);
+                solverPreGameDecksStaticField = solverUtilsType.GetField("solverPreGameDecks", BindingFlags.Public | BindingFlags.Static);
+
+                solverGameCurrentNPCField   = solverGameType.GetField("currentNpc", INSTANCE_FLAGS);
+                solverGameLastGameNPCField  = solverGameType.GetField("lastGameNpc", INSTANCE_FLAGS);
+                solverGameHasErrorsProp     = solverGameType.GetProperty("HasErrors", INSTANCE_FLAGS);
+                solverGameStatusField       = solverGameType.GetField("status", INSTANCE_FLAGS);
+                solverGameHasMoveField      = solverGameType.GetField("hasMove", INSTANCE_FLAGS);
+                solverGameMoveCardIdxField  = solverGameType.GetField("moveCardIdx", INSTANCE_FLAGS);
+                solverGameMoveBoardIdxField = solverGameType.GetField("moveBoardIdx", INSTANCE_FLAGS);
+
+                solverPreGameNPCField     = solverPreGameDecksType.GetField("preGameNpc", INSTANCE_FLAGS);
+                solverPreGameProgressProp = solverPreGameDecksType.GetProperty("preGameProgress", INSTANCE_FLAGS);
+                solverPreGameBestIDField  = solverPreGameDecksType.GetField("preGameBestId", INSTANCE_FLAGS);
+
+                gameNPCDBGetMethod          = gameNPCDBType.GetMethod("Get", STATIC_FLAGS);
+                gameNPCDBMapNPCsField       = gameNPCDBType.GetField("mapNpcs", INSTANCE_FLAGS);
+                triadNPCIDField             = triadNPCType.GetField("Id", INSTANCE_FLAGS);
+                gameNPCInfoRewardCardsField = gameNPCInfoType.GetField("rewardCards", INSTANCE_FLAGS);
+
+                if (solverGameStaticField         == null ||
+                    solverPreGameDecksStaticField == null ||
+                    solverGameCurrentNPCField     == null ||
+                    solverGameHasErrorsProp       == null ||
+                    solverGameHasMoveField        == null ||
+                    solverGameMoveCardIdxField    == null ||
+                    solverGameMoveBoardIdxField   == null ||
+                    solverPreGameNPCField         == null ||
+                    solverPreGameProgressProp     == null ||
+                    solverPreGameBestIDField      == null ||
+                    gameNPCDBGetMethod            == null ||
+                    gameNPCDBMapNPCsField         == null ||
+                    triadNPCIDField               == null ||
+                    gameNPCInfoRewardCardsField   == null)
+                {
+                    return false;
+                }
+
+                isInitialized = true;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                DLog.Warning($"AutoTripleTriad: 反射初始化异常: {ex.Message}");
+                return false;
+            }
+        }
+
+        public bool TryGetPreGameNPCID(out int npcID)
+        {
+            npcID = -1;
+            if (!isInitialized)
+                return false;
+
+            var preGameDecks = solverPreGameDecksStaticField!.GetValue(null);
+            if (preGameDecks == null)
+                return false;
+
+            var currentNPC = solverPreGameNPCField!.GetValue(preGameDecks);
+            if (currentNPC == null || triadNPCIDField!.GetValue(currentNPC) is not int id)
+                return false;
+
+            npcID = id;
+            return true;
+        }
+
+        public bool TryGetCurrentOrLastNPCID(out int npcID)
+        {
+            npcID = -1;
+            if (!isInitialized)
+                return false;
+
+            var solverGame = solverGameStaticField!.GetValue(null);
+            if (solverGame == null)
+                return false;
+
+            var targetNPC = solverGameCurrentNPCField!.GetValue(solverGame) ??
+                            solverGameLastGameNPCField?.GetValue(solverGame);
+            if (targetNPC == null || triadNPCIDField!.GetValue(targetNPC) is not int id)
+                return false;
+
+            npcID = id;
+            return true;
+        }
+
+        public bool TryGetNPCRewardCards
+        (
+            int          npcID,
+            List<ushort> output
+        )
+        {
+            output.Clear();
+            if (!isInitialized || npcID < 0)
+                return false;
+
+            var npcDBInstance = gameNPCDBGetMethod!.Invoke(null, null);
+            if (npcDBInstance == null)
+                return false;
+
+            if (gameNPCDBMapNPCsField!.GetValue(npcDBInstance) is not IDictionary dict || !dict.Contains(npcID))
+                return false;
+
+            var npcInfo = dict[npcID];
+            if (npcInfo == null || gameNPCInfoRewardCardsField!.GetValue(npcInfo) is not IEnumerable rewardCards)
+                return false;
+
+            foreach (var rawCardID in rewardCards)
+            {
+                if (rawCardID is int cardID and > 0 and <= ushort.MaxValue)
+                    output.Add((ushort)cardID);
+            }
+
+            return true;
+        }
+
+        public bool TryReadSolverMove
+        (
+            out bool    hasErrors,
+            out object? status,
+            out bool    hasMove,
+            out int     cardIndex,
+            out int     boardIndex
+        )
+        {
+            hasErrors  = false;
+            status     = null;
+            hasMove    = false;
+            cardIndex  = 0;
+            boardIndex = 0;
+
+            if (!isInitialized)
+                return false;
+
+            var solverGame = solverGameStaticField!.GetValue(null);
+            if (solverGame == null)
+                return false;
+
+            hasErrors = solverGameHasErrorsProp!.GetValue(solverGame) is true;
+            if (hasErrors)
+            {
+                status = solverGameStatusField?.GetValue(solverGame);
+                return true;
+            }
+
+            hasMove = solverGameHasMoveField!.GetValue(solverGame) is true;
+            if (!hasMove)
+                return true;
+
+            if (solverGameMoveCardIdxField!.GetValue(solverGame) is not int c ||
+                solverGameMoveBoardIdxField!.GetValue(solverGame) is not int b)
+            {
+                return false;
+            }
+
+            cardIndex  = c;
+            boardIndex = b;
+            return true;
+        }
+
+        public bool TryReadRecommendedDeck
+        (
+            out bool isReady,
+            out int  bestDeckID
+        )
+        {
+            isReady    = false;
+            bestDeckID = -1;
+
+            if (!isInitialized)
+                return false;
+
+            var preGameDecks = solverPreGameDecksStaticField!.GetValue(null);
+            if (preGameDecks == null)
+                return false;
+
+            if (solverPreGameProgressProp!.GetValue(preGameDecks) is not float progress)
+                return false;
+
+            isReady = progress >= 1.0f;
+            if (isReady)
+            {
+                if (solverPreGameBestIDField!.GetValue(preGameDecks) is not int id)
+                    return false;
+
+                bestDeckID = id;
+            }
+
+            return true;
         }
     }
 
-    #region 常量
+    #endregion
 
-    private const int PlayerTurnAtkValueIndex = 23;
-    private const int MovePlacementGraceMS    = 150;
+    #region Types & Constants
+
+    private class Config : ModuleConfig
+    {
+        public bool EnableTripleTriad;
+        public bool PlayUntilAllUnownedCardsDrop;
+        public bool PlayXTimes;
+        public int  TimesToPlay        = 1;
+        public bool UseRecommendedDeck = true;
+        public int  SelectedDeck       = 1;
+    }
+
+    private readonly record struct DropCardEntry(string Name, ushort CardID);
+
+    private const uint UPDATE_THROTTLE_MS            = 30;
+    private const int  NPC_CHECK_INTERVAL_MS         = 500;
+    private const int  EXIT_PREP_THROTTLE_MS         = 500;
+    private const int  ACTION_THROTTLE_MS            = 1_000;
+    private const int  ERROR_LOG_THROTTLE_MS         = 5_000;
+    private const long UI_IDLE_GRACE_MS              = 3_000;
+    private const long RESULT_ANIMATION_WAIT_MS      = 1_800;
+    private const int  PLAYER_TURN_ATK_VALUE_INDEX   = 23;
+    private const long MOVE_PLACEMENT_GRACE_MS       = 150;
+    private const uint TRIPLE_TRIAD_CARD_UI_CATEGORY = 86;
 
     #endregion
 }

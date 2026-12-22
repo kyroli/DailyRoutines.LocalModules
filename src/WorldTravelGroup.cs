@@ -38,17 +38,6 @@ internal unsafe class WorldTravelGroup : ModuleBase
 
     public override string ModuleName => nameof(WorldTravelGroup);
 
-    private const string AddonName            = "WorldTravelSelect";
-    private const uint   NoticePaneNodeID     = 22;
-    private const float  NoticeOrigY          = 42f;
-    private const ushort NoticeOrigHeight     = 490;
-    private const float  NoticeTargetY        = 316f;
-    private const ushort NoticeTargetHeight   = 216;
-    private const uint   ReasonAvailable      = 0u;
-    private const uint   ReasonCurrentWorld   = 1u;
-    private const uint   ReasonUnavailable    = 2u;
-    private const uint   ReasonLogMessageMask = 0x8000_0000u;
-
     private WorldMeta[] worldMetas       = [];
     private WorldSlot[] slots            = [];
     private string[]    cachedDCNames    = [];
@@ -63,6 +52,8 @@ internal unsafe class WorldTravelGroup : ModuleBase
     private ushort           homeLabelWorldID;
     private int              hoveredSlotIndex = -1;
     private bool             isModified;
+
+    #region Lifecycle
 
     protected override void Init()
     {
@@ -93,14 +84,14 @@ internal unsafe class WorldTravelGroup : ModuleBase
             }
         }
 
-        currentWorldTooltip = ISeStringEvaluator.Instance().EvaluateFromLogMessage(9407);
-        unavailableTooltip  = LuminaWrapper.GetAddonTextSeString(12515);
+        currentWorldTooltip = ISeStringEvaluator.Instance().EvaluateFromLogMessage(LOG_MESSAGE_CURRENT_WORLD);
+        unavailableTooltip  = LuminaWrapper.GetAddonTextSeString(ADDON_TEXT_UNAVAILABLE);
 
         var lifecycle = IAddonLifecycle.Instance();
-        lifecycle.RegisterListener(AddonEvent.PostSetup,           AddonName, OnAddonEvent);
-        lifecycle.RegisterListener(AddonEvent.PostRefresh,         AddonName, OnAddonEvent);
-        lifecycle.RegisterListener(AddonEvent.PostRequestedUpdate, AddonName, OnAddonEvent);
-        lifecycle.RegisterListener(AddonEvent.PreFinalize,         AddonName, OnAddonEvent);
+        lifecycle.RegisterListener(AddonEvent.PostSetup,           ADDON_NAME, OnAddonEvent);
+        lifecycle.RegisterListener(AddonEvent.PostRefresh,         ADDON_NAME, OnAddonEvent);
+        lifecycle.RegisterListener(AddonEvent.PostRequestedUpdate, ADDON_NAME, OnAddonEvent);
+        lifecycle.RegisterListener(AddonEvent.PreFinalize,         ADDON_NAME, OnAddonEvent);
 
         if (WorldTravelSelect->IsAddonAndNodesReady())
             SyncAddon(WorldTravelSelect);
@@ -115,7 +106,15 @@ internal unsafe class WorldTravelGroup : ModuleBase
             FinalizeAddon(addon);
         else
             DisposeCustomNodes();
+
+        isModified       = false;
+        homeLabelWorldID = 0;
+        homeWorldLabel   = default;
     }
+
+    #endregion
+
+    #region Addon Layout & Nodes
 
     private void OnAddonEvent
     (
@@ -149,7 +148,7 @@ internal unsafe class WorldTravelGroup : ModuleBase
             return;
 
         SetLeftListVisible(addon, false);
-        SetNoticePaneBounds(addon, NoticeTargetY, NoticeTargetHeight);
+        SetNoticePaneBounds(addon, NOTICE_TARGET_Y, NOTICE_TARGET_HEIGHT);
         isModified = true;
 
         EnsureCustomNodes(addon);
@@ -163,7 +162,7 @@ internal unsafe class WorldTravelGroup : ModuleBase
         if (isModified && addon->RootNode != null)
         {
             SetLeftListVisible(addon, true);
-            SetNoticePaneBounds(addon, NoticeOrigY, NoticeOrigHeight);
+            SetNoticePaneBounds(addon, NOTICE_ORIG_Y, NOTICE_ORIG_HEIGHT);
         }
 
         isModified = false;
@@ -175,10 +174,10 @@ internal unsafe class WorldTravelGroup : ModuleBase
         bool         visible
     )
     {
-        if (addon->GetNodeById(19) is var headerNode && headerNode != null && headerNode->IsVisible() != visible)
+        if (addon->GetNodeById(LEFT_HEADER_NODE_ID) is var headerNode && headerNode != null && headerNode->IsVisible() != visible)
             headerNode->ToggleVisibility(visible);
 
-        if (addon->GetNodeById(20) is var listNode && listNode != null && listNode->IsVisible() != visible)
+        if (addon->GetNodeById(LEFT_LIST_NODE_ID) is var listNode && listNode != null && listNode->IsVisible() != visible)
             listNode->ToggleVisibility(visible);
     }
 
@@ -189,7 +188,7 @@ internal unsafe class WorldTravelGroup : ModuleBase
         ushort       height
     )
     {
-        var noticeNode = (AtkComponentNode*)addon->GetNodeById(NoticePaneNodeID);
+        var noticeNode = (AtkComponentNode*)addon->GetNodeById(NOTICE_PANE_NODE_ID);
         if (noticeNode == null || noticeNode->Component == null)
             return;
 
@@ -235,12 +234,15 @@ internal unsafe class WorldTravelGroup : ModuleBase
 
     private void EnsureCustomNodes(AtkUnitBase* addon)
     {
-        if (rootContainer != null)
+        if (rootContainer != null && rootContainer.ResNode != null && rootContainer.ParentAddon == addon)
             return;
+
+        if (rootContainer != null)
+            DisposeCustomNodes();
 
         var headerTextColor    = new Vector4(216f / 255f, 187f / 255f, 125f / 255f, 1f);
         var headerOutlineColor = new Vector4(0f, 0f, 0f, 1f);
-        var nativeHeader       = (AtkTextNode*)addon->GetNodeById(8);
+        var nativeHeader       = (AtkTextNode*)addon->GetNodeById(NATIVE_HEADER_NODE_ID);
 
         if (nativeHeader != null && nativeHeader->Type == NodeType.Text)
         {
@@ -266,7 +268,7 @@ internal unsafe class WorldTravelGroup : ModuleBase
 
         for (var col = 0; col < cachedDCNames.Length; col++)
         {
-            var colX = col * 128f;
+            var colX = col * COLUMN_STRIDE;
 
             var header = new TextNode
             {
@@ -293,8 +295,8 @@ internal unsafe class WorldTravelGroup : ModuleBase
         for (var i = 0; i < worldMetas.Length; i++)
         {
             var meta = worldMetas[i];
-            var colX = meta.Col * 128f;
-            var rowY = 34f + (meta.Row * 28f);
+            var colX = meta.Col * COLUMN_STRIDE;
+            var rowY = ROW_START_Y + (meta.Row * ROW_STRIDE);
 
             var textNode = new TextNode
             {
@@ -303,21 +305,20 @@ internal unsafe class WorldTravelGroup : ModuleBase
                 Role                = UITextRole.Body,
                 AlignmentType       = AlignmentType.Left,
                 FontSize            = 14,
-                ShowClickableCursor = true
+                ShowClickableCursor = false
             };
             textNode.AddTextFlags(TextFlags.Ellipsis);
             textNode.AttachNode(rootContainer, NodePosition.AsLastChild);
 
             var slotIndex = i;
-            var worldID   = meta.WorldID;
             textNode.AddNodeFlags(NodeFlags.Enabled);
             textNode.AddEvent(AtkEventType.MouseOver,  () => OnSlotMouseOver(slotIndex));
             textNode.AddEvent(AtkEventType.MouseOut,   () => OnSlotMouseOut(slotIndex));
-            textNode.AddEvent(AtkEventType.MouseClick, args => OnSlotClick(worldID, args));
+            textNode.AddEvent(AtkEventType.MouseClick, args => OnSlotClick(slotIndex, args));
 
             slots[i] = new WorldSlot
             {
-                WorldID       = worldID,
+                WorldID       = meta.WorldID,
                 HighlightPos  = new(colX, rowY),
                 TextNode      = textNode,
                 LastHomeWorld = ushort.MaxValue,
@@ -352,6 +353,10 @@ internal unsafe class WorldTravelGroup : ModuleBase
         rootContainer = null;
     }
 
+    #endregion
+
+    #region World State & Interaction
+
     private void UpdateWorldStates()
     {
         var agent = AgentWorldTravel.Instance();
@@ -384,7 +389,9 @@ internal unsafe class WorldTravelGroup : ModuleBase
                     slot.TextNode.String = homeWorldLabel;
                 }
                 else
+                {
                     slot.TextNode.String = cachedWorldNames[i];
+                }
 
                 slot.LastHomeWorld = currentHomeWorld;
             }
@@ -402,41 +409,34 @@ internal unsafe class WorldTravelGroup : ModuleBase
                 break;
             }
 
-            uint             reasonKey;
-            ReadOnlySeString tooltip;
-
+            uint reasonKey;
             if (slot.WorldID == currentWorld)
-            {
-                reasonKey = ReasonCurrentWorld;
-                tooltip   = currentWorldTooltip;
-            }
+                reasonKey = REASON_CURRENT_WORLD;
             else if (!found || (entry.Flags & 1) == 0)
-            {
-                reasonKey = ReasonUnavailable;
-                tooltip   = unavailableTooltip;
-            }
+                reasonKey = REASON_UNAVAILABLE;
             else if (entry.LogMessageID != 0)
-            {
-                reasonKey = ReasonLogMessageMask | entry.LogMessageID;
-                tooltip = slot.LastReasonKey == reasonKey ?
-                              slot.TextNode.TextTooltip :
-                              ISeStringEvaluator.Instance().EvaluateFromLogMessage(entry.LogMessageID);
-            }
+                reasonKey = REASON_LOG_MESSAGE_MASK | entry.LogMessageID;
             else
-            {
-                reasonKey = ReasonAvailable;
-                tooltip   = default;
-            }
+                reasonKey = REASON_AVAILABLE;
 
             if (slot.LastReasonKey == reasonKey)
                 continue;
 
-            var isAvailable             = reasonKey == ReasonAvailable;
-            slot.LastReasonKey          = reasonKey;
-            slot.IsAvailable            = isAvailable;
-            slot.TextNode.TextTooltip   = tooltip;
-            slot.TextNode.MultiplyColor = new(isAvailable ? 1f : 0.55f);
-            slot.TextNode.Alpha         = isAvailable ? 1f : 0.65f;
+            var tooltip = reasonKey switch
+            {
+                REASON_CURRENT_WORLD => currentWorldTooltip,
+                REASON_UNAVAILABLE   => unavailableTooltip,
+                REASON_AVAILABLE     => default,
+                _                    => ISeStringEvaluator.Instance().EvaluateFromLogMessage(entry.LogMessageID)
+            };
+
+            var isAvailable                   = reasonKey == REASON_AVAILABLE;
+            slot.LastReasonKey                = reasonKey;
+            slot.IsAvailable                  = isAvailable;
+            slot.TextNode.TextTooltip         = tooltip;
+            slot.TextNode.ShowClickableCursor = isAvailable;
+            slot.TextNode.MultiplyColor       = new(isAvailable ? 1f : 0.55f);
+            slot.TextNode.Alpha               = isAvailable ? 1f : 0.65f;
 
             if (hoveredSlotIndex == i && hoverHighlight != null)
                 hoverHighlight.Alpha = isAvailable ? 1f : 0.45f;
@@ -469,17 +469,15 @@ internal unsafe class WorldTravelGroup : ModuleBase
             hoverHighlight.IsVisible = false;
     }
 
-    private void OnSlotClick(ushort worldID, AtkEventArgs args)
+    private void OnSlotClick
+    (
+        int          slotIndex,
+        AtkEventArgs args
+    )
     {
-        if (!args.IsLeftClick)
+        if (!args.IsLeftClick || (uint)slotIndex >= slots.Length)
             return;
 
-        UIGlobals.PlaySoundEffect(1);
-        OnWorldClick(worldID);
-    }
-
-    private void OnWorldClick(ushort worldID)
-    {
         var addon = WorldTravelSelect;
         var agent = AgentWorldTravel.Instance();
         if (addon == null || agent == null)
@@ -487,19 +485,33 @@ internal unsafe class WorldTravelGroup : ModuleBase
 
         UpdateWorldStates();
 
-        var worlds = agent->WorldsSpan;
-        for (var i = 2; i < worlds.Length; i++)
+        ref var slot    = ref slots[slotIndex];
+        var     worldID = slot.WorldID;
+
+        if (slot.IsAvailable)
         {
-            if (worlds[i].WorldID == worldID)
+            var worlds = agent->WorldsSpan;
+            for (var i = 2; i < worlds.Length; i++)
             {
-                addon->CallbackNoUpdate(0, i);
-                return;
+                if (worlds[i].WorldID == worldID)
+                {
+                    UIGlobals.PlaySoundEffect(1);
+                    addon->CallbackNoUpdate(0, i);
+                    return;
+                }
             }
         }
 
         if (worldID == GameState.HomeWorld && worldID != GameState.CurrentWorld)
+        {
+            UIGlobals.PlaySoundEffect(1);
             addon->CallbackNoUpdate(2, 0);
+        }
     }
+
+    #endregion
+
+    #region Types & Constants
 
     private readonly record struct WorldMeta(ushort WorldID, byte Col, byte Row);
 
@@ -512,4 +524,25 @@ internal unsafe class WorldTravelGroup : ModuleBase
         public ushort    LastHomeWorld;
         public uint      LastReasonKey;
     }
+
+    private const string ADDON_NAME                = "WorldTravelSelect";
+    private const uint   NATIVE_HEADER_NODE_ID     = 8;
+    private const uint   LEFT_HEADER_NODE_ID       = 19;
+    private const uint   LEFT_LIST_NODE_ID         = 20;
+    private const uint   NOTICE_PANE_NODE_ID       = 22;
+    private const float  NOTICE_ORIG_Y             = 42f;
+    private const ushort NOTICE_ORIG_HEIGHT        = 490;
+    private const float  NOTICE_TARGET_Y           = 316f;
+    private const ushort NOTICE_TARGET_HEIGHT      = 216;
+    private const float  COLUMN_STRIDE             = 128f;
+    private const float  ROW_START_Y               = 34f;
+    private const float  ROW_STRIDE                = 28f;
+    private const uint   LOG_MESSAGE_CURRENT_WORLD = 9407;
+    private const uint   ADDON_TEXT_UNAVAILABLE    = 12515;
+    private const uint   REASON_AVAILABLE          = 0u;
+    private const uint   REASON_CURRENT_WORLD      = 1u;
+    private const uint   REASON_UNAVAILABLE        = 2u;
+    private const uint   REASON_LOG_MESSAGE_MASK   = 0x8000_0000u;
+
+    #endregion
 }

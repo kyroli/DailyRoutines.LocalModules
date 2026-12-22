@@ -6,6 +6,7 @@ using DailyRoutines.Module;
 using DailyRoutines.Module.Enums;
 using DailyRoutines.Module.Models;
 using Dalamud.Game.ClientState.Conditions;
+using OmenTools.Dalamud;
 
 namespace DailyRoutines.ModulesPublic;
 
@@ -31,7 +32,7 @@ internal class RetainerAutoTalkSkip : ModuleBase
     private          bool ownedByModule;
     private          bool isTransitioning;
 
-    #region 生命周期
+    #region Lifecycle
 
     protected override void Init()
     {
@@ -54,7 +55,7 @@ internal class RetainerAutoTalkSkip : ModuleBase
 
     #endregion
 
-    #region 事件监听
+    #region Event Handlers
 
     private void OnConditionChanged
     (
@@ -86,7 +87,7 @@ internal class RetainerAutoTalkSkip : ModuleBase
 
     #endregion
 
-    #region 状态联动
+    #region State Sync
 
     private void SetDesiredAutoEnable(bool desired)
     {
@@ -125,9 +126,10 @@ internal class RetainerAutoTalkSkip : ModuleBase
                                          module.UnloadAsync(false);
                 await transitionTask.ConfigureAwait(false);
             }
-            catch
+            catch (Exception ex)
             {
                 failed = true;
+                DLog.Warning($"[RetainerAutoTalkSkip] 切换 AutoTalkSkip 状态失败 (shouldLoad={shouldLoad})。", ex);
             }
 
             lock (talkSkipLock)
@@ -162,13 +164,16 @@ internal class RetainerAutoTalkSkip : ModuleBase
         if (desiredAutoEnable && !ownedByModule)
         {
             var manager = ModuleManager.Instance();
-            module = manager.GetModuleByName(ModuleIDs.AutoTalkSkip);
-            if (module == null || (manager.IsModuleEnabled(ModuleIDs.AutoTalkSkip) ?? false))
+            if (!manager.TryGetModuleByName(ModuleIDs.AutoTalkSkip, out var target) ||
+                target == null                                                      ||
+                target.IsEnabled                                                    ||
+                manager.IsModuleConfiguredEnabled(target))
             {
                 desiredAutoEnable = false;
                 return false;
             }
 
+            module        = target;
             ownedByModule = true;
             shouldLoad    = true;
             return true;
@@ -179,10 +184,15 @@ internal class RetainerAutoTalkSkip : ModuleBase
             ownedByModule = false;
 
             var manager = ModuleManager.Instance();
-            module = manager.GetModuleByName(ModuleIDs.AutoTalkSkip);
-            if (module == null || !(manager.IsModuleEnabled(ModuleIDs.AutoTalkSkip) ?? false))
+            if (!manager.TryGetModuleByName(ModuleIDs.AutoTalkSkip, out var target) ||
+                target == null                                                      ||
+                !target.IsEnabled                                                   ||
+                manager.IsModuleConfiguredEnabled(target))
+            {
                 return false;
+            }
 
+            module     = target;
             shouldLoad = false;
             return true;
         }

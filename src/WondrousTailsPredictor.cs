@@ -17,43 +17,60 @@ internal unsafe class WondrousTailsPredictor : ModuleBase
 {
     public override ModuleInfo Info { get; } = new()
     {
-        Title       = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ? "天书连线概率" : "Wondrous Tails Predictor",
-        Description = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ? "在天书界面实时计算并显示连线概率，辅助洗牌决策。" : "Calculates and displays line probabilities in Wondrous Tails, assisting with shuffle decisions.",
-        Category    = ModuleCategory.Interface,
-        Author      = ["nynpsu"],
-        ReportURL   = "https://github.com/kyroli/DailyRoutines.LocalModules/issues"
+        Title = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
+                    "天书连线概率" :
+                    "Wondrous Tails Predictor",
+        Description = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
+                          "在天书界面实时计算并显示连线概率，辅助洗牌决策。" :
+                          "Calculates and displays line probabilities in Wondrous Tails, assisting with shuffle decisions.",
+        Category  = ModuleCategory.Interface,
+        Author    = ["nynpsu"],
+        ReportURL = "https://github.com/kyroli/DailyRoutines.LocalModules/issues"
     };
 
     public override string ModuleName => nameof(WondrousTailsPredictor);
 
-    private string[] baseTitles = [];
-    private ushort   prevMask   = 0xFFFF;
+    private readonly byte[]?[] cachedLineTexts = new byte[3][];
+    private          string[]  baseTitles      = [];
+    private          ushort    cachedMask      = INVALID_MASK;
 
     static WondrousTailsPredictor()
     {
-        ReadOnlySpan<ushort> winLines = [
-            0x000F, 0x00F0, 0x0F00, 0xF000, 0x1111, 0x2222, 0x4444, 0x8888, 0x8421, 0x1248
+        ReadOnlySpan<ushort> winLines =
+        [
+            0x000F, 0x00F0, 0x0F00, 0xF000,
+            0x1111, 0x2222, 0x4444, 0x8888,
+            0x8421, 0x1248
         ];
 
-        for (var state = 0; state < 65536; state++)
-            foreach (var w in winLines)
-                if ((state & w) == w) LineTable[state]++;
+        for (var state = 0; state < 65_536; state++)
+        {
+            foreach (var lineMask in winLines)
+            {
+                if ((state & lineMask) == lineMask)
+                    LineTable[state]++;
+            }
+        }
     }
+
+    #region Lifecycle
 
     protected override void Init()
     {
-        var al = IAddonLifecycle.Instance();
-        al.RegisterListener(AddonEvent.PostSetup,   "WeeklyBingo", OnAddonEvent);
-        al.RegisterListener(AddonEvent.PostRefresh, "WeeklyBingo", OnAddonEvent);
-        al.RegisterListener(AddonEvent.PreFinalize, "WeeklyBingo", OnAddonEvent);
+        var lifecycle = IAddonLifecycle.Instance();
+        lifecycle.RegisterListener(AddonEvent.PostSetup,   ADDON_NAME, OnAddonEvent);
+        lifecycle.RegisterListener(AddonEvent.PostRefresh, ADDON_NAME, OnAddonEvent);
+        lifecycle.RegisterListener(AddonEvent.PreFinalize, ADDON_NAME, OnAddonEvent);
 
-        baseTitles = [
-            LuminaWrapper.GetAddonText(5611),
-            LuminaWrapper.GetAddonText(5612),
-            LuminaWrapper.GetAddonText(5613)
+        baseTitles =
+        [
+            LuminaWrapper.GetAddonText(ADDON_TEXT_ONE_LINE),
+            LuminaWrapper.GetAddonText(ADDON_TEXT_TWO_LINES),
+            LuminaWrapper.GetAddonText(ADDON_TEXT_THREE_LINES)
         ];
 
-        prevMask = 0xFFFF;
+        ClearCache();
+
         var addon = (AddonWeeklyBingo*)Addons.WeeklyBingo;
         if (addon != null && addon->RootNode != null)
             UpdateProbabilities(addon);
@@ -63,36 +80,49 @@ internal unsafe class WondrousTailsPredictor : ModuleBase
     {
         IAddonLifecycle.Instance().UnregisterListener(OnAddonEvent);
         RestoreAddon();
-        prevMask = 0xFFFF;
+        ClearCache();
     }
 
-    private void OnAddonEvent(AddonEvent type, AddonArgs args)
+    private void ClearCache()
+    {
+        cachedMask = INVALID_MASK;
+        Array.Clear(cachedLineTexts);
+    }
+
+    #endregion
+
+    #region UI Sync
+
+    private void OnAddonEvent
+    (
+        AddonEvent type,
+        AddonArgs  args
+    )
     {
         if (type == AddonEvent.PreFinalize)
-            prevMask = 0xFFFF;
+            ClearCache();
         else
             UpdateProbabilities((AddonWeeklyBingo*)args.Addon.Address);
     }
 
     private void UpdateProbabilities(AddonWeeklyBingo* addon)
     {
-        if (addon == null || addon->RootNode == null) return;
+        if (addon == null || addon->RootNode == null || baseTitles.Length < 3)
+            return;
 
-        var lineOneNode = addon->GetTextNodeById(78);
-        if (lineOneNode == null) return;
-
-        var lineTwoNode = addon->GetTextNodeById(89);
-        if (lineTwoNode == null) return;
-
-        var lineThreeNode = addon->GetTextNodeById(100);
-        if (lineThreeNode == null) return;
+        var lineOneNode   = addon->GetTextNodeById(LINE_ONE_NODE_ID);
+        var lineTwoNode   = addon->GetTextNodeById(LINE_TWO_NODE_ID);
+        var lineThreeNode = addon->GetTextNodeById(LINE_THREE_NODE_ID);
+        if (lineOneNode == null || lineTwoNode == null || lineThreeNode == null)
+            return;
 
         var player = PlayerState.Instance();
-        if (player == null || !player->HasWeeklyBingoJournal) return;
+        if (player == null || !player->HasWeeklyBingoJournal)
+            return;
 
         ushort currentMask = 0;
-        var stickers = 0;
-        for (var i = 0; i < 16; i++)
+        var    stickers    = 0;
+        for (var i = 0; i < BOARD_SLOTS; i++)
         {
             if (player->IsWeeklyBingoStickerPlaced(i))
             {
@@ -101,88 +131,136 @@ internal unsafe class WondrousTailsPredictor : ModuleBase
             }
         }
 
-        if (currentMask == prevMask) return;
-        prevMask = currentMask;
+        if (currentMask != cachedMask)
+        {
+            var prob = CalculateExactProbabilities(currentMask, stickers);
+            cachedLineTexts[0] = BuildLineTextBytes(baseTitles[0], prob.Line1, THRESHOLD_LINE_ONE);
+            cachedLineTexts[1] = BuildLineTextBytes(baseTitles[1], prob.Line2, THRESHOLD_LINE_TWO);
+            cachedLineTexts[2] = BuildLineTextBytes(baseTitles[2], prob.Line3, THRESHOLD_LINE_THREE);
+            cachedMask         = currentMask;
+        }
 
-        var prob = CalculateExactProbabilities(currentMask, stickers);
-        SetLineText(lineOneNode,   baseTitles[0], prob.Line1, 0.70);
-        SetLineText(lineTwoNode,   baseTitles[1], prob.Line2, 0.20);
-        SetLineText(lineThreeNode, baseTitles[2], prob.Line3, 0.05);
+        // 原生 PostRefresh 会重置节点文本，掩码未变时仍须回写缓存
+        if (cachedLineTexts[0] is { } bytes1)
+            lineOneNode->SetText(bytes1);
+        if (cachedLineTexts[1] is { } bytes2)
+            lineTwoNode->SetText(bytes2);
+        if (cachedLineTexts[2] is { } bytes3)
+            lineThreeNode->SetText(bytes3);
     }
 
     private void RestoreAddon()
     {
-        if (baseTitles.Length < 3) return;
+        if (baseTitles.Length < 3)
+            return;
 
         var addon = (AddonWeeklyBingo*)Addons.WeeklyBingo;
-        if (addon == null || addon->RootNode == null) return;
+        if (addon == null || addon->RootNode == null)
+            return;
 
-        var node1 = addon->GetTextNodeById(78);
-        if (node1 != null) node1->SetText(baseTitles[0]);
+        var node1 = addon->GetTextNodeById(LINE_ONE_NODE_ID);
+        if (node1 != null)
+            node1->SetText(baseTitles[0]);
 
-        var node2 = addon->GetTextNodeById(89);
-        if (node2 != null) node2->SetText(baseTitles[1]);
+        var node2 = addon->GetTextNodeById(LINE_TWO_NODE_ID);
+        if (node2 != null)
+            node2->SetText(baseTitles[1]);
 
-        var node3 = addon->GetTextNodeById(100);
-        if (node3 != null) node3->SetText(baseTitles[2]);
+        var node3 = addon->GetTextNodeById(LINE_THREE_NODE_ID);
+        if (node3 != null)
+            node3->SetText(baseTitles[2]);
     }
 
-    private static void SetLineText(AtkTextNode* node, string title, double val, double highThreshold)
+    private static byte[] BuildLineTextBytes
+    (
+        string title,
+        double value,
+        double highThreshold
+    )
     {
-        var text = $"{val:P2}";
-        ushort color = val switch
+        var text = $"{value:P2}";
+        ushort color = value switch
         {
-            >= 0.9999 => 32,
-            <= 0 => 3,
-            _ when val >= highThreshold => 45,
-            _ => 0
+            >= 0.9999                     => COLOR_GUARANTEED,
+            <= 0                          => COLOR_IMPOSSIBLE,
+            _ when value >= highThreshold => COLOR_HIGH_CHANCE,
+            _                             => 0
         };
 
         using var _ = SeStringBuilder.Rent(out var sb);
         sb.Append(title).Append(" (");
-        if (color != 0) sb.PushColorType(color).Append(text).PopColorType();
-        else sb.Append(text);
+        if (color != 0)
+            sb.PushColorType(color).Append(text).PopColorType();
+        else
+            sb.Append(text);
         sb.Append(")");
 
-        node->SetText(sb.GetViewAsSpan());
+        // AtkTextNode.SetText(ReadOnlySpan<byte>) 按 C 字符串读取且不补 \0，须显式预留终止符
+        var view   = sb.GetViewAsSpan();
+        var result = new byte[view.Length + 1];
+        view.CopyTo(result);
+        return result;
     }
+
+    #endregion
+
+    #region Probability Calculation
 
     private ref struct SearchContext
     {
-        public int Line1, Line2, Line3;
+        public int                Line1;
+        public int                Line2;
+        public int                Line3;
         public ReadOnlySpan<byte> EmptySlots;
     }
 
-    private static (double Line1, double Line2, double Line3) CalculateExactProbabilities(ushort state, int placed)
+    private static (double Line1, double Line2, double Line3) CalculateExactProbabilities
+    (
+        ushort state,
+        int    placed
+    )
     {
-        if (placed >= 9)
+        if (placed >= MAX_STICKERS)
         {
             var lines = LineTable[state];
             return (lines >= 1 ? 1 : 0, lines >= 2 ? 1 : 0, lines >= 3 ? 1 : 0);
         }
 
-        Span<byte> emptySlots = stackalloc byte[16];
-        var emptyCount = 0;
-        for (var i = 0; i < 16; i++)
-            if ((state & (1 << i)) == 0) emptySlots[emptyCount++] = (byte)i;
+        Span<byte> emptySlots = stackalloc byte[BOARD_SLOTS];
+        var        emptyCount = 0;
+        for (var i = 0; i < BOARD_SLOTS; i++)
+        {
+            if ((state & (1 << i)) == 0)
+                emptySlots[emptyCount++] = (byte)i;
+        }
 
         var ctx = new SearchContext { EmptySlots = emptySlots[..emptyCount] };
-        Enumerate(0, 9 - placed, state, ref ctx);
+        Enumerate(0, MAX_STICKERS - placed, state, ref ctx);
 
         var total = TotalPaths[placed];
         return ((double)ctx.Line1 / total, (double)ctx.Line2 / total, (double)ctx.Line3 / total);
 
-        static void Enumerate(int startIdx, int need, ushort board, ref SearchContext ctx)
+        static void Enumerate
+        (
+            int               startIdx,
+            int               need,
+            ushort            board,
+            ref SearchContext ctx
+        )
         {
             if (need == 1)
             {
                 for (var i = startIdx; i < ctx.EmptySlots.Length; i++)
                 {
                     var lines = LineTable[board | (1 << ctx.EmptySlots[i])];
-                    if (lines >= 1) ctx.Line1++;
-                    if (lines >= 2) ctx.Line2++;
-                    if (lines >= 3) ctx.Line3++;
+                    if (lines >= 1)
+                        ctx.Line1++;
+                    if (lines >= 2)
+                        ctx.Line2++;
+                    if (lines >= 3)
+                        ctx.Line3++;
                 }
+
                 return;
             }
 
@@ -192,10 +270,29 @@ internal unsafe class WondrousTailsPredictor : ModuleBase
         }
     }
 
-    #region 常量
+    #endregion
 
-    private static readonly byte[] LineTable  = new byte[65536];
-    private static readonly int[]  TotalPaths = [11440, 6435, 3432, 1716, 792, 330, 120, 36, 8, 1];
+    #region Constants
+
+    private const string ADDON_NAME               = "WeeklyBingo";
+    private const uint   LINE_ONE_NODE_ID         = 78;
+    private const uint   LINE_TWO_NODE_ID         = 89;
+    private const uint   LINE_THREE_NODE_ID       = 100;
+    private const uint   ADDON_TEXT_ONE_LINE      = 5611;
+    private const uint   ADDON_TEXT_TWO_LINES     = 5612;
+    private const uint   ADDON_TEXT_THREE_LINES   = 5613;
+    private const int    BOARD_SLOTS              = 16;
+    private const int    MAX_STICKERS             = 9;
+    private const ushort INVALID_MASK             = 0xFFFF;
+    private const double THRESHOLD_LINE_ONE       = 0.70;
+    private const double THRESHOLD_LINE_TWO       = 0.20;
+    private const double THRESHOLD_LINE_THREE     = 0.05;
+    private const ushort COLOR_GUARANTEED         = 32;
+    private const ushort COLOR_IMPOSSIBLE         = 3;
+    private const ushort COLOR_HIGH_CHANCE        = 45;
+
+    private static readonly byte[] LineTable  = new byte[65_536];
+    private static readonly int[]  TotalPaths = [11_440, 6_435, 3_432, 1_716, 792, 330, 120, 36, 8, 1];
 
     #endregion
 }
