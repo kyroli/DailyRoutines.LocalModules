@@ -30,8 +30,8 @@ internal unsafe class WorldTravelGroup : ModuleBase
                           "优化原生“跨界传送”界面，在窗口内按国服原四大区（陆行鸟、莫古力、猫小胖、豆豆柴）四列分组显示全部服务器，便于快速查找并直接发起传送。" :
                           "Optimizes the native World Travel window by grouping all CN worlds into four data center columns while preserving the native layout and confirmation flow.",
         Category  = ModuleCategory.Interface,
-        Author    = ["nynpsu"],
-        ReportURL = "https://github.com/kyroli/DailyRoutines.LocalModules/issues"
+        Author    = ["nypasu"],
+        ReportURL = "https://github.com/nypasu/DailyRoutines.LocalModules/issues"
     };
 
     public override ModuleBehaviour Behaviour { get; } = new() { CNOnly = true };

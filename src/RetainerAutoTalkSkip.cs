@@ -21,8 +21,8 @@ internal class RetainerAutoTalkSkip : ModuleBase
                           "与雇员交互期间临时启用“自动跳过对话”。" :
                           "Temporarily enables AutoTalkSkip while interacting with retainers.",
         Category  = ModuleCategory.System,
-        Author    = ["nynpsu"],
-        ReportURL = "https://github.com/kyroli/DailyRoutines.LocalModules/issues"
+        Author    = ["nypasu"],
+        ReportURL = "https://github.com/nypasu/DailyRoutines.LocalModules/issues"
     };
 
     public override string ModuleName => nameof(RetainerAutoTalkSkip);

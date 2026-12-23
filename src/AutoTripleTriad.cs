@@ -32,8 +32,8 @@ internal unsafe class AutoTripleTriad : ModuleBase
                           "自动与 NPC 进行九宫幻卡连续对战。\n支持直到集齐未拥有卡牌后停止、完成指定次数后停止，以及自动读取胜率最高的卡组。\n※ 本模块仅作交互辅助，【必须】配合并加载外部插件 TriadBuddy 才能正常工作。" :
                           "Auto play Triple Triad matches continuously.\nSupports stopping after collecting all cards, reaching target count, and auto recommended deck.\n※ This is only an interaction helper. MUST load external plugin TriadBuddy to work.",
         Category            = ModuleCategory.System,
-        Author              = ["nynpsu"],
-        ReportURL           = "https://github.com/kyroli/DailyRoutines.LocalModules/issues",
+        Author              = ["nypasu"],
+        ReportURL           = "https://github.com/nypasu/DailyRoutines.LocalModules/issues",
         PluginsPrerequisite =
         [
             new(

@@ -24,8 +24,8 @@ internal unsafe class WondrousTailsPredictor : ModuleBase
                           "在天书界面实时计算并显示连线概率，辅助洗牌决策。" :
                           "Calculates and displays line probabilities in Wondrous Tails, assisting with shuffle decisions.",
         Category  = ModuleCategory.Interface,
-        Author    = ["nynpsu"],
-        ReportURL = "https://github.com/kyroli/DailyRoutines.LocalModules/issues"
+        Author    = ["nypasu"],
+        ReportURL = "https://github.com/nypasu/DailyRoutines.LocalModules/issues"
     };
 
     public override string ModuleName => nameof(WondrousTailsPredictor);

@@ -24,8 +24,8 @@ internal unsafe class FisherAnimationSkipper : ModuleBase
                           "跳过大部分钓鱼动画演出。" :
                           "Skips most fishing animations.",
         Category  = ModuleCategory.CraftGather,
-        Author    = ["nynpsu"],
-        ReportURL = "https://github.com/kyroli/DailyRoutines.LocalModules/issues"
+        Author    = ["nypasu"],
+        ReportURL = "https://github.com/nypasu/DailyRoutines.LocalModules/issues"
     };
 
     public override string ModuleName => nameof(FisherAnimationSkipper);

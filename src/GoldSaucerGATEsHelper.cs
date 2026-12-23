@@ -27,8 +27,8 @@ internal unsafe class GoldSaucerGATEsHelper : ModuleBase
                           "1. 喷风中的幸存者：提示被吹飞概率最小的站位。\n2. 必中一闪快刀斩魔：显示竹子的倒向范围。\n3. 空军装甲驾驶员：自动瞄准并射击目标。\n※ 部分功能移植自 Saucy 插件。" :
                           "1. Any Way the Wind Blows: Shows safest spot.\n2. The Slice Is Right: Shows bamboo fall area.\n3. Air Force One: Automatically shoots targets.\n※ Partially based on Saucy.",
         Category  = ModuleCategory.System,
-        Author    = ["Puni.sh", "nynpsu"],
-        ReportURL = "https://github.com/kyroli/DailyRoutines.LocalModules/issues"
+        Author    = ["Puni.sh", "nypasu"],
+        ReportURL = "https://github.com/nypasu/DailyRoutines.LocalModules/issues"
     };
 
     public override string ModuleName => nameof(GoldSaucerGATEsHelper);

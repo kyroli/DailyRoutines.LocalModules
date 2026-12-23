@@ -22,8 +22,8 @@ internal class AutoJumboCactpotCustom : ModuleBase
                           "基于官方同名模块修改，自动购买并选择每周仙人仙彩号码。\n※ 增加了“一号多买”模式：首张票随机生成，15 秒内购买的后续票自动沿用该号码。" :
                           "Automatically purchases and selects Jumbo Cactpot numbers.\n※ Added 'Synchronized' mode: the first ticket is random, and purchases within 15 seconds reuse that number.",
         Category        = ModuleCategory.System,
-        Author          = ["AtmoOmen", "nynpsu"],
-        ReportURL       = "https://github.com/kyroli/DailyRoutines.LocalModules/issues",
+        Author          = ["AtmoOmen", "nypasu"],
+        ReportURL       = "https://github.com/nypasu/DailyRoutines.LocalModules/issues",
         ModulesConflict = [ModuleIDs.AutoJumboCactpot]
     };
 
