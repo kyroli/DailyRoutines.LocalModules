@@ -1,8 +1,6 @@
 #nullable enable
 
-using System.Collections.Frozen;
 using System.Runtime.InteropServices;
-using System.Text;
 using DailyRoutines.Manager;
 using DailyRoutines.Module;
 using DailyRoutines.Module.Enums;
@@ -11,8 +9,7 @@ using Dalamud.Hooking;
 using FFXIVClientStructs.FFXIV.Client.System.Resource;
 using FFXIVClientStructs.FFXIV.Client.System.Resource.Handle;
 using InteropGenerator.Runtime;
-using Lumina.Excel.Sheets;
-using OmenTools.Interop.Game.Lumina;
+using OmenTools.Dalamud;
 
 namespace DailyRoutines.ModulesPublic;
 
@@ -36,8 +33,8 @@ internal unsafe class FisherAnimationSkipper : ModuleBase
     #region State
 
     private bool                                            isChinese;
+    private bool                                            isOverlayVisible;
     private bool                                            isSkipperEnabled;
-    private FrozenSet<string>?                              animationBlacklist;
     private Hook<ResourceManager.Delegates.GetResourceSync>?  getResourceSyncHook;
     private Hook<ResourceManager.Delegates.GetResourceAsync>? getResourceAsyncHook;
 
@@ -48,18 +45,6 @@ internal unsafe class FisherAnimationSkipper : ModuleBase
     protected override void Init()
     {
         isChinese = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified;
-
-        getResourceSyncHook = IGameInteropProvider.Instance().HookFromMemberFunction(
-            typeof(ResourceManager.MemberFunctionPointers),
-            nameof(ResourceManager.MemberFunctionPointers.GetResourceSync),
-            (ResourceManager.Delegates.GetResourceSync)GetResourceSyncDetour
-        );
-
-        getResourceAsyncHook = IGameInteropProvider.Instance().HookFromMemberFunction(
-            typeof(ResourceManager.MemberFunctionPointers),
-            nameof(ResourceManager.MemberFunctionPointers.GetResourceAsync),
-            (ResourceManager.Delegates.GetResourceAsync)GetResourceAsyncDetour
-        );
 
         IClientState.Instance().ClassJobChanged += OnJobChanged;
         GameState.Instance().Logout             += ResetState;
@@ -78,8 +63,6 @@ internal unsafe class FisherAnimationSkipper : ModuleBase
 
         Interlocked.Exchange(ref getResourceSyncHook, null)?.Dispose();
         Interlocked.Exchange(ref getResourceAsyncHook, null)?.Dispose();
-
-        Volatile.Write(ref animationBlacklist, null);
     }
 
     #endregion
@@ -120,14 +103,23 @@ internal unsafe class FisherAnimationSkipper : ModuleBase
     private void OnJobChanged(uint jobID)
     {
         if (jobID == FISHER_JOB_ID)
+        {
             ToggleOverlayConfig(true);
+            isOverlayVisible = true;
+        }
         else
+        {
             ResetState();
+        }
     }
 
     private void ResetState()
     {
-        ToggleOverlayConfig(false);
+        if (isOverlayVisible)
+        {
+            ToggleOverlayConfig(false);
+            isOverlayVisible = false;
+        }
 
         if (!isSkipperEnabled)
             return;
@@ -140,7 +132,7 @@ internal unsafe class FisherAnimationSkipper : ModuleBase
     {
         if (enable)
         {
-            if (GetOrResolveAnimations().Count == 0)
+            if (!EnsureHooksCreated())
             {
                 isSkipperEnabled = false;
                 return;
@@ -153,6 +145,42 @@ internal unsafe class FisherAnimationSkipper : ModuleBase
         {
             getResourceSyncHook?.Disable();
             getResourceAsyncHook?.Disable();
+        }
+    }
+
+    private bool EnsureHooksCreated()
+    {
+        if (getResourceSyncHook != null && getResourceAsyncHook != null)
+            return true;
+
+        try
+        {
+            if (getResourceSyncHook == null)
+            {
+                var hook = IGameInteropProvider.Instance().HookFromMemberFunction(
+                    typeof(ResourceManager.MemberFunctionPointers),
+                    nameof(ResourceManager.MemberFunctionPointers.GetResourceSync),
+                    (ResourceManager.Delegates.GetResourceSync)GetResourceSyncDetour
+                );
+                Volatile.Write(ref getResourceSyncHook, hook);
+            }
+
+            if (getResourceAsyncHook == null)
+            {
+                var hook = IGameInteropProvider.Instance().HookFromMemberFunction(
+                    typeof(ResourceManager.MemberFunctionPointers),
+                    nameof(ResourceManager.MemberFunctionPointers.GetResourceAsync),
+                    (ResourceManager.Delegates.GetResourceAsync)GetResourceAsyncDetour
+                );
+                Volatile.Write(ref getResourceAsyncHook, hook);
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            DLog.Error("[FisherAnimationSkipper] 初始化资源 Hook 失败", ex);
+            return false;
         }
     }
 
@@ -205,7 +233,7 @@ internal unsafe class FisherAnimationSkipper : ModuleBase
             return hook.Original(manager, category, type, &redirectedHash, redirectedPath, unknown, isUnknown, unkDebugPtr, unkDebugInt);
     }
 
-    private bool ShouldRedirectResource
+    private static bool ShouldRedirectResource
     (
         ResourceCategory* category,
         CStringPointer    path
@@ -214,108 +242,33 @@ internal unsafe class FisherAnimationSkipper : ModuleBase
         if (category == null || *category != ResourceCategory.Chara || !path.HasValue)
             return false;
 
-        var rawSpan = TrimASCIIWhitespace(MemoryMarshal.CreateReadOnlySpanFromNullTerminated(path.Value));
-        if (!StartsWithASCIIIgnoreCase(rawSpan, "chara/action/"u8))
+        var rawSpan = MemoryMarshal.CreateReadOnlySpanFromNullTerminated(path.Value);
+        if (!rawSpan.StartsWith("chara/action/"u8) || !rawSpan.EndsWith(".tmb"u8))
             return false;
 
-        var subPath = rawSpan["chara/action/"u8.Length..];
-        if (!StartsWithASCIIIgnoreCase(subPath, "fishing/"u8)       &&
-            !StartsWithASCIIIgnoreCase(subPath, "fishing_chair/"u8) &&
-            !StartsWithASCIIIgnoreCase(subPath, "event_base/event_base_fishing"u8))
-        {
-            return false;
-        }
-
-        var blacklist = Volatile.Read(ref animationBlacklist);
-        if (blacklist is not { Count: > 0 } || rawSpan.Length > MAX_STACK_PATH_LENGTH)
-            return false;
-
-        Span<char> charBuffer = stackalloc char[MAX_STACK_PATH_LENGTH];
-        var        charCount  = Encoding.UTF8.GetChars(rawSpan, charBuffer);
-        return blacklist.GetAlternateLookup<ReadOnlySpan<char>>().Contains(charBuffer[..charCount]);
+        var key = rawSpan["chara/action/"u8.Length..^".tmb"u8.Length];
+        return IsFishingAction(key) && !IsExcludedAction(key);
     }
 
-    private static ReadOnlySpan<byte> TrimASCIIWhitespace(ReadOnlySpan<byte> span)
-    {
-        while (span.Length > 0 && span[0] <= (byte)' ')
-            span = span[1..];
+    private static bool IsFishingAction(ReadOnlySpan<byte> key) =>
+        key.StartsWith("fishing/"u8)       ||
+        key.StartsWith("fishing_chair/"u8) ||
+        key.StartsWith("event_base/event_base_fishing"u8);
 
-        while (span.Length > 0 && span[^1] <= (byte)' ')
-            span = span[..^1];
-
-        return span;
-    }
-
-    private static bool StartsWithASCIIIgnoreCase
-    (
-        ReadOnlySpan<byte> utf8,
-        ReadOnlySpan<byte> lowerASCIIPrefix
-    )
-    {
-        if (utf8.Length < lowerASCIIPrefix.Length)
-            return false;
-
-        for (var i = 0; i < lowerASCIIPrefix.Length; i++)
-        {
-            var b = utf8[i];
-            if (b is >= (byte)'A' and <= (byte)'Z')
-                b = (byte)(b + 32);
-
-            if (b != lowerASCIIPrefix[i])
-                return false;
-        }
-
-        return true;
-    }
-
-    private FrozenSet<string> GetOrResolveAnimations()
-    {
-        var cached = Volatile.Read(ref animationBlacklist);
-        if (cached != null)
-            return cached;
-
-        var sheet = LuminaGetter.Get<ActionTimeline>();
-        if (sheet == null)
-            return FrozenSet<string>.Empty;
-
-        var set = new HashSet<string>(128, StringComparer.OrdinalIgnoreCase);
-        foreach (var row in sheet)
-        {
-            var key = row.Key.ToString();
-            if (key.Length == 0 || key[0] is not ('f' or 'e' or 'F' or 'E'))
-                continue;
-
-            if (IsFishingAction(key) && !IsExcludedAction(key))
-                set.Add($"chara/action/{key}.tmb");
-        }
-
-        var frozen = set.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
-        if (frozen.Count > 0)
-            Volatile.Write(ref animationBlacklist, frozen);
-
-        return frozen;
-    }
-
-    private static bool IsFishingAction(string key) =>
-        key.StartsWith("fishing/", StringComparison.OrdinalIgnoreCase)       ||
-        key.StartsWith("fishing_chair/", StringComparison.OrdinalIgnoreCase) ||
-        key.StartsWith("event_base/event_base_fishing", StringComparison.OrdinalIgnoreCase);
-
-    private static bool IsExcludedAction(string key) =>
-        key.Contains("hit_bite", StringComparison.OrdinalIgnoreCase)    ||
-        key.Contains("hit_strike", StringComparison.OrdinalIgnoreCase)  ||
-        key.Contains("hit_excite", StringComparison.OrdinalIgnoreCase)  ||
-        key.EndsWith("/idle", StringComparison.OrdinalIgnoreCase)       ||
-        key.EndsWith("retrieve_idle", StringComparison.OrdinalIgnoreCase) ||
-        key.EndsWith("reeling_idle", StringComparison.OrdinalIgnoreCase);
+    private static bool IsExcludedAction(ReadOnlySpan<byte> key) =>
+        key.IndexOf("hit_bite"u8) >= 0   ||
+        key.IndexOf("hit_strike"u8) >= 0 ||
+        key.IndexOf("hit_excite"u8) >= 0 ||
+        key.EndsWith("/idle"u8)          ||
+        key.EndsWith("retrieve_idle"u8)  ||
+        key.EndsWith("reeling_idle"u8);
 
     #endregion
 
     #region Constants
 
-    private const uint FISHER_JOB_ID         = 18;
-    private const uint NOTHING_HASH          = 0x61565D6Cu;
-    private const int  MAX_STACK_PATH_LENGTH = 256;
+    private const uint FISHER_JOB_ID = 18;
+    private const uint NOTHING_HASH  = 0x61565D6Cu;
 
     #endregion
 }
