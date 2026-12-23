@@ -292,7 +292,7 @@ internal unsafe class AutoQuestSay : ModuleBase
 
             if (pureSayPhrase == null && (key.Contains("_SAY_") || key.Contains("_SAYTODO_")))
             {
-                var text = TagRegex.Replace(entry.Value.ExtractText().Trim(), string.Empty).Trim();
+                var text = TagRegex.Replace(entry.Value.ToString().Trim(), string.Empty).Trim();
                 if (!string.IsNullOrEmpty(text))
                     pureSayPhrase = text;
             }
@@ -327,7 +327,7 @@ internal unsafe class AutoQuestSay : ModuleBase
     }
 
     private static string? TryExtractQuote(ReadOnlySeString value) =>
-        ExtractQuotePhrase(TagRegex.Replace(value.ExtractText().Trim(), " ").Trim());
+        ExtractQuotePhrase(TagRegex.Replace(value.ToString().Trim(), " ").Trim());
 
     private static string? ExtractQuotePhrase(string text)
     {
